@@ -91,13 +91,16 @@ that layering is the strongest single thing to bring to a design round.
 owner frozen mid-transaction (`SIGSTOP`, a stalled VM) holds the shared lock. Mitigated:
 server connections set `idle_in_transaction_session_timeout = 10s`, so Postgres kills the
 frozen session and releases the lock about 10 s after its last statement, well before the
-30 s lease can expire, and acquire runs with `lock_timeout = 2s` and retries instead of
-hanging. Failover time is therefore set by the lease TTL, not by the lock. A freeze that
+30 s lease can expire, and acquire runs with `lock_timeout = 2s` and retries rather than
+holding a connection. `lock_timeout` does **not** protect acquire from a stream of
+overlapping share holders (observed: a rollover acquire hung for the whole test while eight
+writers ran); the in-process lock taken before the fence does, because it lets only one write
+hold the share lock at a time (`02-data-model.md`, Liveness). Failover time is therefore set by the lease TTL, not by the lock. A freeze that
 lands *between* transactions costs nothing: the lease simply expires.
 
 **Residual risk — task id order.** `task_id = (range_id << 24) + counter` is ordered
 across owners, but within a range ids commit in order only because every write holds a
-per-shard in-process lock from id allocation through commit. Without it, a later id could
+per-shard in-process lock taken before the fence and held through commit. Without it, a later id could
 commit first and the transfer ack level could move past an uncommitted task, losing it
 (invariant I4). A Phase 1 test pins this; allocating ids outside the lock, or releasing it
 before commit, is a bug.

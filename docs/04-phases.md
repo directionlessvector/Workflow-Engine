@@ -49,8 +49,9 @@ proves the idea.
   `lock_timeout` 2 s on acquire, `idle_in_transaction_session_timeout` 10 s on the server's
   connections (ADR-015). No renewal loop, failover or stale-owner shutdown yet: those are
   Phase 3.
-- One in-process lock per shard, held from `task_id` allocation through commit or rollback,
-  so writes to a shard commit in `task_id` order (`02-data-model.md`, Task ids)
+- One in-process lock per shard, taken before the write's fence and held through commit or
+  rollback, so writes to a shard commit in `task_id` order and a lease acquire cannot be
+  starved by overlapping share locks (`02-data-model.md`, Task ids and Liveness)
 - Transfer rows live until the task's Started event commits, and matching is rebuilt from
   them at startup (ADR-016). Failing-first test: restart between commit and poll
 - Demo workflow: `placeOrder` with `charge` then `reserve`
@@ -63,6 +64,8 @@ proves the idea.
 3. The fence is a lock, not a read: with two real connections, a lease acquisition
    blocks while a history write is open (first test below).
 4. Concurrent writes to one shard commit in `task_id` order (second test below).
+5. Liveness: with eight writers running continuously, the owner's rollover acquire succeeds
+   within seconds (hard test timeout; red first, it hangs against share-lock-before-JVM-lock).
 
 Criterion 2, the worker kill, is the moment the project becomes real. Everything after it
 is hardening.

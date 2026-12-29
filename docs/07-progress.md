@@ -110,6 +110,33 @@ Rules:
 
 ## Log
 
+## 2026-12-29 — Phase 1: liveness fix, in-process lock before the fence
+
+Found: a lease UPDATE queued on the shard row can be starved by overlapping `FOR SHARE` holders,
+and `lock_timeout` did not fire. `HistoryStore` took the share lock before the in-process lock,
+so several writers held or waited with share locks at once.
+
+- `ShardLivenessTest`, written first: eight writers run continuously, the owner's rollover
+  acquire must succeed within 5 s, hard 60 s test timeout. Against the old order it hung until
+  the timeout at the acquire (`lock_timeout` 2 s did not fire). After the fix it passes in about
+  0.4 s; eight consecutive runs, all green.
+- Fix: the in-process shard lock is taken first in `start` and `append`, before the connection
+  and the fence, and released after commit or rollback. Order: in-process lock, shard row
+  (share), execution row. Appends without outbox rows take it too. `acquire` and `renew` never
+  run while holding it.
+- ADR-013 has a dated correction, ADR-015's lock-order sentence is amended, and
+  `02-data-model.md` (new Liveness section), `01-architecture.md`, `03-failure-modes.md` and
+  `04-phases.md` (exit criterion 5) say that `lock_timeout` alone does not protect acquire or
+  renew. The Postgres mechanism is inferred from the symptom, not instrumented; the docs say so.
+- Re-run after the change: `ShardFencingTest` (the real path passes; both negative controls
+  still fail with "B never waited on a lock"), `TaskIdOrderTest`, `AppendEventsTest`,
+  `StartWorkflowTest`. Full suite: 160 tests, 0 failures.
+
+Unexplained: the first test run right after the fix failed once (34 s, message not captured),
+while a leftover Gradle run from the repro loop may still have been alive on the same build
+directory. It did not recur in eight further runs, and the full suite is green. If it ever
+recurs, treat it as a real flake and capture the report.
+
 ## 2026-12-29 — Phase 1, checkpoint 2: write path, matching, server loop over HTTP
 
 Built (each test written first):

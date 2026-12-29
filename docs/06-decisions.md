@@ -268,7 +268,22 @@ to an unspecified "per-shard sequence".
   test (`04-phases.md`, Phase 1) is the guard.
 - Task ids have gaps and are not dense. Their commit order is enforced by a per-shard
   in-process lock (ADR-015).
-- Invariant 2 now holds from the first write in Phase 1, not from Phase 3. Phase 3 adds
+- Invariant 2 now holds from the first write in Phase 1, not from Phase 3.
+- **Correction (2026-12-29): `lock_timeout` does not protect acquire or renew from share-lock
+  starvation.** This ADR (and ADR-015 as first written) bounded acquire's wait with
+  `lock_timeout = 2s` and took the share lock before the in-process lock, so several writers
+  could hold or wait with share locks at once. With eight writers running continuously, the
+  owner's rollover `UPDATE` hung until the test's 60 s hard timeout; `lock_timeout` did not
+  fire. Observed, not instrumented: the symptom is consistent with overlapping `FOR SHARE`
+  holders keeping the row share-locked, so that the exclusive lock the UPDATE needs is never
+  granted. The fix removing the overlap removes the hang (eight clean runs), which is the
+  evidence; Postgres's lock queue was not inspected. Fix: take the in-process shard
+  lock first, before the connection and the fence, in `start` and `append`. At most one write
+  then holds the share lock, and the queued UPDATE gets in between writes. Order: in-process
+  lock, shard row (share), execution row. `acquire` and `renew` must not run while holding
+  the in-process lock. Test: `ShardLivenessTest`. Rejected: raising `lock_timeout`
+  (it did not fire, so a larger value changes nothing observed) and retrying acquire in a
+  tight loop (the same overlap would starve each attempt). Phase 3 adds
   renewal, failover and stale-owner shutdown on top.
 - Supersedes the mechanism in ADR-004 ("checked in every write's `WHERE` clause"). The
   decision of ADR-004, fencing at the store instead of a lock service, stands.
@@ -323,9 +338,11 @@ the timeout values were unchosen; and nothing created the shard rows.
    back and look up the execution by `(shard_id, start_request_id)`. Found: return that run
    (idempotent retry). Not found: it was `ux_exec_running`, so the answer is "already
    running". The violated constraint's name is not used to decide.
-2. **One in-process lock per shard**, taken just before the first `task_id` of a write is
-   allocated and released after commit or rollback. Lock order is the database share lock,
-   then this lock.
+2. **One in-process lock per shard**, taken first in every write and released after commit
+   or rollback. *Amended 2026-12-29:* this said "just before the first `task_id`, after the
+   database share lock". That order let share locks overlap and starved acquire; see the
+   correction under ADR-013. Lock order is the in-process lock, the shard row's share lock,
+   then the execution row.
 3. **Timings.** Lease TTL 30 s; renew every 10 s; `lock_timeout` 2 s on acquire;
    `idle_in_transaction_session_timeout` 10 s on the server's connections.
 4. **Bootstrap.** The server creates shard rows at startup with `INSERT ... ON CONFLICT DO

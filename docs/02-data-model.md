@@ -303,13 +303,39 @@ Rules that keep this true:
   `SELECT ... FOR SHARE` releases its lock immediately and fences nothing, so the write
   path must use a real transaction. The two-connection test in `04-phases.md` pins this.
 - Never release the lock early and never reorder the steps.
-- Because acquire waits behind in-flight writes, acquire runs with `lock_timeout = 2s`
-  and retries. The server's connections set `idle_in_transaction_session_timeout = 10s`
+- Acquire waits behind in-flight writes. `lock_timeout = 2s` bounds one wait and acquire
+  retries, **but `lock_timeout` alone does not make acquire or renew live**: a lease UPDATE
+  queued behind a stream of overlapping `FOR SHARE` holders was observed to hang for the
+  whole 60 s of a test, with the timeout set, presumably because new share holders keep
+  arriving while the old ones leave (the mechanism was inferred, not instrumented). Liveness comes from never letting share locks overlap: see "Liveness"
+  below. The server's connections set `idle_in_transaction_session_timeout = 10s`
   (on the connection, not the database), well below the 30 s lease TTL, so a frozen owner
   holding an open transaction is killed by Postgres, its lock is released, and failover is
   not blocked. See "Timing" below.
 - Keep write transactions short: no network call and no waiting on anything but the
   per-shard lock between `BEGIN` and `COMMIT`.
+
+### Liveness: why the in-process lock comes first
+
+`ShardLivenessTest` runs eight writers continuously and asks for the owner's own rollover
+acquire. Against the first implementation, which took the share lock (step (a)) *before* the
+in-process lock, the acquire never returned within the test's 60 s hard timeout, although
+`lock_timeout` was 2 s. Eight writers overlapped on the share lock: while one waited on the
+in-process lock it already held a share lock. The likely effect is that the row was never
+free of share holders, so the UPDATE, which needs the exclusive lock, kept waiting. The fix
+below removes the overlap and the hang with it; the lock queue itself was not inspected.
+
+So the **in-process lock is taken first**, before the connection and before step (a), in
+`start` and in `append`, and released after the commit or rollback. At most one write then
+holds the share lock at a time, and the gap between two writes is when the queued UPDATE gets
+in. Lock order, everywhere: **in-process lock, shard row (share), execution row**.
+
+- `acquire` and `renew` must never be called while holding the in-process lock. They wait for
+  the share lock; its holder waits for the in-process lock.
+- The cost is the one ADR-015 already accepted: writes to a shard are serial from fence to
+  commit, not just from id allocation to commit.
+- This protects liveness only. Fencing correctness is the `FOR SHARE` lock itself and does
+  not depend on the in-process lock.
 
 ### Starting a workflow
 
@@ -406,7 +432,7 @@ in the meantime: `range_id` has not moved, so no one else can have written.
 |---|---|---|
 | Lease TTL | 30 s | long enough that a GC pause does not cause a failover |
 | Renew every | 10 s | a third of the TTL: two renewals can be missed before the lease lapses |
-| `lock_timeout` on acquire | 2 s | acquire fails fast behind an in-flight write and retries, instead of holding a connection |
+| `lock_timeout` on acquire | 2 s | bounds one wait behind an in-flight write so acquire retries instead of holding a connection. It is not what keeps acquire live: the in-process lock order is (see "Liveness") |
 | `idle_in_transaction_session_timeout` | 10 s, on the server's connections | a frozen owner's session dies about 10 s after its last statement, before the lease can expire, so its shared lock never delays failover |
 
 These are defaults and are configurable; tests may shorten them. A restarted server waits
@@ -427,13 +453,14 @@ for the previous owner's lease to expire (up to 30 s) before its acquire succeed
   id to fit a positive `BIGINT`: far beyond reach.
 - Ids have gaps (rolled-back transactions consume counter values) and are not dense.
   Consumers may rely on ordering only.
-- Ordering is enforced by **one in-process lock per shard**, taken just before the first
-  `task_id` of a write is allocated and released only after that write's transaction has
-  committed or rolled back. Writes to a shard therefore commit in `task_id` order, which is
+- Ordering is enforced by **one in-process lock per shard**, taken first in every write
+  (before its connection and its fence, which is also what keeps acquire live) and released
+  only after that write's transaction has committed or rolled back. Writes to a shard therefore commit in `task_id` order, which is
   what lets the transfer ack level advance over a contiguous prefix. Never allocate an id
   outside the lock, and never release it before `COMMIT` or `ROLLBACK` returns.
-- Lock order is always the database share lock (step (a)) first, then the in-process lock.
-  No path takes them the other way round, so they cannot deadlock.
+- Lock order is always: the in-process lock, then the shard row's share lock (step (a)),
+  then the execution row (step (b)). No path takes them in another order, so they cannot
+  deadlock. `acquire` and `renew` run outside the in-process lock.
 
 ---
 

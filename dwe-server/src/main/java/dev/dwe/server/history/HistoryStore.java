@@ -40,14 +40,20 @@ public final class HistoryStore {
      * @throws AlreadyRunningException another run of the workflow id is live
      */
     public StartResult start(ShardContext shard, StartWorkflowRequest request, UUID runId, Instant now) {
+        shard.writeLock().lock(); // first of all: before a connection, before the fence (see below)
+        try {
+            return startLocked(shard, request, runId, now);
+        } finally {
+            shard.writeLock().unlock(); // after commit or rollback, which startLocked has completed
+        }
+    }
+
+    private StartResult startLocked(ShardContext shard, StartWorkflowRequest request, UUID runId, Instant now) {
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
-            boolean locked = false;
             try {
                 fence(c, shard);
                 insertExecution(c, shard, request, runId, now);
-                shard.writeLock().lock(); // before the first task id, until commit or rollback
-                locked = true;
                 appendEvent(c, shard, request.workflowId(), runId, new Event.WorkflowExecutionStarted(
                         1, now, request.workflowType(), request.taskQueue(), request.input(), request.runTimeout()));
                 appendEvent(c, shard, request.workflowId(), runId,
@@ -67,10 +73,6 @@ public final class HistoryStore {
                     throw re;
                 }
                 throw new IllegalStateException("event is not serializable", e);
-            } finally {
-                if (locked) {
-                    shard.writeLock().unlock();
-                }
             }
         } catch (SQLException e) {
             throw new DatabaseException("start failed", e);
@@ -81,13 +83,28 @@ public final class HistoryStore {
      * Appends events to an existing run: fence, compare-and-set on {@code next_event_id}, then the
      * events, new outbox rows and consumed outbox rows, all in one transaction.
      *
-     * <p>Locks are always taken in this order, which is what keeps them deadlock-free: the shard
-     * row's share lock, then the execution row (the compare-and-set), then the in-process lock.
+     * <p>Locks are always taken in this order, which keeps them deadlock-free and keeps
+     * {@code acquire} live: the in-process shard lock first (before even a connection), then the
+     * shard row's share lock, then the execution row (the compare-and-set). Because the in-process
+     * lock is outermost, at most one write holds the share lock at a time. A lease UPDATE queued on
+     * the shard row is therefore never overtaken by a stream of overlapping {@code FOR SHARE}
+     * holders. {@code acquire} and {@code renew} must never be called while holding the in-process
+     * lock: they wait for the share lock, whose holder waits for this lock.
      *
      * @throws FencedException this owner no longer holds the shard
      * @throws HistoryConflictException {@code next_event_id} moved, or the run does not exist
      */
     public AppendResult append(ShardContext shard, AppendRequest request) {
+        validateDense(request);
+        shard.writeLock().lock(); // first of all: before a connection, before the fence (see below)
+        try {
+            return appendLocked(shard, request);
+        } finally {
+            shard.writeLock().unlock();
+        }
+    }
+
+    private static void validateDense(AppendRequest request) {
         List<Event> events = request.events();
         if (events.isEmpty()) {
             throw new IllegalArgumentException("an append needs at least one event");
@@ -98,12 +115,15 @@ public final class HistoryStore {
                         + ": event " + i + " has id " + events.get(i).eventId());
             }
         }
+    }
+
+    private AppendResult appendLocked(ShardContext shard, AppendRequest request) {
+        List<Event> events = request.events();
         long nextEventId = request.expectedNextEventId() + events.size();
         Instant lastTime = events.get(events.size() - 1).eventTime();
 
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
-            boolean locked = false;
             try {
                 fence(c, shard);
                 try (PreparedStatement ps = c.prepareStatement("UPDATE workflow_executions SET next_event_id = ?,"
@@ -124,10 +144,6 @@ public final class HistoryStore {
                         throw new HistoryConflictException(
                                 request.workflowId(), request.runId(), request.expectedNextEventId());
                     }
-                }
-                if (!request.newTasks().isEmpty()) {
-                    shard.writeLock().lock();
-                    locked = true;
                 }
                 for (Event event : events) {
                     appendEvent(c, shard, request.workflowId(), request.runId(), event);
@@ -155,10 +171,6 @@ public final class HistoryStore {
                     throw se;
                 }
                 throw new IllegalStateException("event is not serializable", e);
-            } finally {
-                if (locked) {
-                    shard.writeLock().unlock();
-                }
             }
         } catch (SQLException e) {
             throw new DatabaseException("append failed", e);

@@ -39,9 +39,10 @@ Per shard it owns:
 - the timer queue
 - the transfer (outbox) queue
 
-Writes to a shard are serialised at their tail by one in-process lock per shard, held
-from task id allocation through commit, which keeps task ids committing in order (see §4).
-Fencing does not depend on it: fencing holds even against a second, stale writer.
+Writes to a shard are serialised by one in-process lock per shard, taken before the write's
+connection and fence and held through commit or rollback. That keeps task ids committing in
+order and keeps lease acquisition live (see §4). Fencing does not depend on it: fencing holds
+even against a second, stale writer.
 
 ### Matching service
 
@@ -176,8 +177,10 @@ ids are ordered across owners with nothing persisted per task. If the counter is
 exhausted the owner acquires a new `range_id` itself.
 
 Within a range, ids commit in order because each write holds the shard's in-process lock
-from id allocation through commit. The lock order is always the database share lock first,
-then this one. Timings: lease 30 s, renewed every 10 s, `lock_timeout` 2 s on acquire,
+from before its fence until its commit or rollback. The lock order is always: in-process
+lock, then the shard row's share lock, then the execution row. Only one write at a time holds
+the share lock, which is also what keeps a waiting lease UPDATE from being starved (ADR-013,
+correction). `acquire` and `renew` never run while holding the in-process lock. Timings: lease 30 s, renewed every 10 s, `lock_timeout` 2 s on acquire,
 `idle_in_transaction_session_timeout` 10 s on the server's connections (`02-data-model.md`,
 Timing).
 
