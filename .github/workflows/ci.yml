@@ -1,0 +1,40 @@
+name: CI
+
+# Every push runs the whole suite from clean, including the end-to-end tests that start real
+# processes and a Postgres container. There are no retries on purpose: a test that passes on a
+# second attempt is a flaky test, and it should fail here so it gets fixed or reported.
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      # ubuntu-latest ships Docker, which Testcontainers needs.
+      - name: Test
+        run: ./gradlew clean test --no-daemon
+
+      # On failure, keep what is needed to diagnose it: the JUnit reports and the logs of the
+      # server and worker processes the end-to-end tests launched.
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output
+          path: |
+            **/build/reports/tests/test/
+            **/build/test-results/test/
+            dwe-examples/build/e2e-logs/
+          if-no-files-found: ignore
