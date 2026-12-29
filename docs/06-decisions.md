@@ -215,3 +215,146 @@ collide with an existing run id.
 **Consequence.** The id exists only after the append commits, and is read back from
 history like any other recorded fact. The command stays a pure function of workflow
 state, which keeps command validation against history (invariant 5) simple.
+
+---
+
+## ADR-013 — Fence by share-locking the shard row; split acquire from renew; range-prefixed task ids
+
+**Context.** ADR-004 chose fencing tokens enforced at the store. The first design
+enforced the token with one statement: `UPDATE workflow_executions ... FROM shards s
+WHERE ... AND s.range_id = :my_range_id`. Under READ COMMITTED that is unsound. The join
+reads the shard row as of the statement and takes no lock on it, but the transaction
+commits later. A new owner's acquire can commit in that gap, and the stale owner's
+transaction then commits with a `range_id` that is no longer current: two owners have
+both written. That breaks invariant 2 and I5, the exact failure ADR-004 exists to
+prevent. The same draft also let one statement both acquire and renew, and left task ids
+to an unspecified "per-shard sequence".
+
+**Decision.**
+1. Every history write is one transaction, in this order: (a) `SELECT range_id FROM
+   shards WHERE shard_id = ? FOR SHARE`, abort on mismatch; (b) compare-and-set on
+   `workflow_executions.next_event_id`; (c) insert `history_events` and `transfer_tasks`.
+   The share lock is held until commit.
+2. Acquire and renew are separate statements. Acquire increments `range_id` and is
+   allowed when the lease has expired, or when the current owner (matching `owner_id` and
+   `range_id`) rolls its own range over. Renew only extends `lease_expires_at`, and only
+   where `owner_id` and `range_id` both still match.
+3. `task_id = (range_id << 24) + counter`, the counter in memory, reset to 0 on each
+   acquisition. If the counter is exhausted (2^24 ids), the owner runs acquire to obtain
+   a new `range_id`.
+
+**Rejected.**
+- *The single `UPDATE ... FROM shards` join.* Unsound, as above. It remains correct for
+  the `next_event_id` check alone, which is why step (b) is kept as a compare-and-set.
+- *Raising the isolation level.* Snapshot isolation makes the check staler, not fresher,
+  and the stale write never writes the `shards` row, so there is no write-write conflict
+  to detect.
+- *`FOR UPDATE` instead of `FOR SHARE`.* Excludes more than needed. Writers must exclude
+  acquire and renew, not each other.
+- *Postgres advisory locks.* Equivalent exclusion, but the lock lives apart from the row
+  that carries the token. The row lock keeps token and lock on one object, with nothing
+  extra to forget.
+- *A renew that also increments `range_id`.* Fences the owner's own in-flight writes on
+  every interval and burns 2^24 task ids each time.
+- *A database `SEQUENCE` for task ids, or a persisted counter.* A shared hot object, or an
+  extra write per transaction. A sequence is also unrelated to ownership, so a stale owner
+  could still mint ids.
+
+**Consequence.**
+- Acquire and renew wait behind in-flight history writes, so an owner frozen mid-transaction
+  holds the lock. The timeouts that bound this are in ADR-015.
+- The write path must run in a real transaction. In autocommit mode `FOR SHARE` releases
+  immediately and fences nothing, and nothing in the code would look wrong. A two-connection
+  test (`04-phases.md`, Phase 1) is the guard.
+- Task ids have gaps and are not dense. Their commit order is enforced by a per-shard
+  in-process lock (ADR-015).
+- Invariant 2 now holds from the first write in Phase 1, not from Phase 3. Phase 3 adds
+  renewal, failover and stale-owner shutdown on top.
+- Supersedes the mechanism in ADR-004 ("checked in every write's `WHERE` clause"). The
+  decision of ADR-004, fencing at the store instead of a lock service, stands.
+
+---
+
+## ADR-014 — Stable event codes and explicit JSON type names
+
+**Context.** A history is stored forever and replayed by code that did not exist when it
+was written. Two identifiers of every event end up in stored data: the SMALLINT in
+`history_events.event_type`, and the JSON discriminator inside the serialized event. Both
+default to things that change for reasons unrelated to the data: an enum's ordinal moves
+when a constant is inserted, and Jackson's default type id is a class name.
+
+**Decision.** Both are explicit and permanent.
+- Each event has a hand-assigned SMALLINT code in `EventType`, grouped by tens (lifecycle
+  1-6, workflow task 10-14, activity 20-26, timer 30-32, external 40-41, marker 50) with
+  room to grow. `ordinal()` is never used. A code is never renumbered, reused or retired.
+- The JSON `type` is an explicit string per event (`"WorkflowExecutionStarted"`), declared
+  with `@JsonSubTypes`, never a class name. Commands follow the same rule.
+- Both are pinned by tests that must not be "fixed" by editing the expected values:
+  `EventTypeCodesTest` pins every code and name and checks codes are unique, and golden
+  JSON fixtures pin the serialized shape (including ISO-8601 instants and durations).
+
+**Rejected.**
+- *`ordinal()` or declaration order as the code.* Inserting an event in the middle of the
+  enum silently renumbers every event after it, and every stored row now means something
+  else.
+- *Jackson `Id.CLASS`, or names derived from the Java class.* Renaming or moving a class
+  orphans every stored history. Refactoring should be free; it must not touch the format.
+- *A round-trip test alone.* Both sides of a round trip change together, so a renamed
+  field or a changed date format passes. Golden fixtures are what fail.
+
+**Consequence.** Adding an event means a new constant with a new code, a new `@JsonSubTypes`
+entry, and new rows in the pinning table. Changing an existing event's fields is a format
+change for stored histories and needs its own decision, and Jackson currently rejects unknown
+properties, so even adding a field breaks older readers. That policy is still open
+(`07-progress.md`).
+
+---
+
+## ADR-015 — Start path, per-shard write lock, lease timings, shard bootstrap
+
+**Context.** ADR-013 fixed the fencing protocol but left four things open: a new execution
+has no `workflow_executions` row for step (b) to compare-and-set; task ids only commit in
+order if writes to a shard are serialised, which was an assumption rather than a mechanism;
+the timeout values were unchosen; and nothing created the shard rows.
+
+**Decision.**
+1. **Start path.** Fence, `INSERT` the execution row (`next_event_id = 3`), then append
+   events 1 and 2 with the workflow transfer task. On a unique violation (`23505`), roll
+   back and look up the execution by `(shard_id, start_request_id)`. Found: return that run
+   (idempotent retry). Not found: it was `ux_exec_running`, so the answer is "already
+   running". The violated constraint's name is not used to decide.
+2. **One in-process lock per shard**, taken just before the first `task_id` of a write is
+   allocated and released after commit or rollback. Lock order is the database share lock,
+   then this lock.
+3. **Timings.** Lease TTL 30 s; renew every 10 s; `lock_timeout` 2 s on acquire;
+   `idle_in_transaction_session_timeout` 10 s on the server's connections.
+4. **Bootstrap.** The server creates shard rows at startup with `INSERT ... ON CONFLICT DO
+   NOTHING`, in a transaction separate from the first acquire.
+
+**Rejected.**
+- *Deciding on the violated constraint's name.* A retry of a start whose run is still
+  running violates both unique indexes, and which one Postgres reports first is not
+  specified. Trusting `ux_exec_running` would reject an idempotent retry.
+- *`INSERT ... ON CONFLICT DO NOTHING` for the start.* It cannot say which index conflicted.
+- *Leaving commit order to "one writer per shard".* An untested assumption. The lock is
+  explicit and has a failing-first test.
+- *A database lock for commit order.* One owner holds a shard, so an in-process lock is
+  enough, and a database lock would be held across round trips for nothing.
+- *An idle-in-transaction timeout at or above the lease TTL.* A frozen owner's lock would
+  outlive its lease and failover would wait on it.
+- *Renewing every 30 s, or on the TTL itself.* No margin for a single missed renewal. Every
+  10 s tolerates two.
+- *Seeding shard rows in a migration.* The shard count is deployment configuration (4
+  locally, 512 on AWS), so a migration cannot know it.
+
+**Consequence.**
+- A frozen owner's session is killed about 10 s after its last statement, before its lease
+  can expire, so failover time is the lease TTL, not the lock.
+- The idle timeout is set on the connection, not the database. Write transactions must not
+  wait on anything but the shard lock, and must not make network calls.
+- The tail of every write to a shard (allocation through commit) is serial. That is a
+  throughput cost, accepted under invariant 8.
+- A restarted server waits up to 30 s for the previous owner's lease before its acquire
+  succeeds. The values are configurable, and tests shorten them.
+- The "still open" and "not chosen" notes in the progress log for these four items are
+  resolved by this decision.

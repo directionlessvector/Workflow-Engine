@@ -41,13 +41,17 @@ Rules:
 - [x] docker-compose for Postgres
 
 ### Phase 1 — Single-shard core loop
-- [ ] `StartWorkflow` with atomic first append
+- [ ] `StartWorkflow`: fence, insert execution row, append; idempotent `request_id`, "already running"
+- [ ] Shard bootstrap at startup, acquire shard 0; lease 30 s, `lock_timeout` 2 s, idle-in-transaction timeout 10 s
+- [ ] In-process per-shard write lock from `task_id` allocation through commit
+- [ ] **Exit: concurrent writes to one shard commit in `task_id` order (written first, seen red without the lock)**
 - [ ] In-process matching with long-poll
 - [ ] Deterministic single-threaded executor
 - [ ] Replay engine resolving completed activities from history
 - [ ] Command validation against history
 - [ ] Activity worker: poll, execute, report
-- [ ] Conditional write on `next_event_id`
+- [ ] History write: shard `FOR SHARE` fence, compare-and-set on `next_event_id`, append, one transaction
+- [ ] **Exit: two-connection test, lease acquisition blocks while a history write is open (written first, seen red against the join and autocommit variants)**
 - [ ] `placeOrder` demo workflow
 - [ ] **Exit: worker killed between activities, workflow still completes, `charge` ran once**
 
@@ -61,11 +65,14 @@ Rules:
 - [ ] `MarkerRecorded` + `Workflow.sideEffect`
 - [ ] **Exit: non-deterministic workflow detected, history still valid**
 - [ ] **Exit: all retries of one activity share one idempotency key**
+- [ ] **Exit: failing workflow task retries with backoff, run stays RUNNING, completes after the fix**
 
 ### Phase 3 — Sharding, leases, fencing
 - [ ] Frontend shard routing
-- [ ] Lease acquire/renew with `range_id`
-- [ ] Every write conditional on `range_id`
+- [ ] Lease acquire (increments `range_id`) and renew (extends only) as separate statements, renew loop
+- [ ] Every write conditional on `range_id` (built in Phase 1, proven with two processes)
+- [ ] Renew loop every 10 s
+- [ ] **Exit: owner SIGSTOPped mid-write loses its session within 10 s, failover not blocked**
 - [ ] Stale-owner self-shutdown
 - [ ] Shard reload: timer wheel + transfer ack level
 - [ ] Kafka task transfer keyed by shard
@@ -86,6 +93,8 @@ Rules:
 - [ ] Sticky timeout curve plotted
 - [ ] `ContinueAsNew` + history size limits
 - [ ] S3 payload offload
+- [ ] Per-shard timer rate limit + jitter
+- [ ] **Exit: same-instant timers respect the limit, none fires early**
 - [ ] Rate limiting / admission control
 - [ ] Full metric set exported
 - [ ] **Exit: backpressure demonstrated at 2x saturation with 0 errors**
@@ -100,6 +109,76 @@ Rules:
 ---
 
 ## Log
+
+## 2026-12-29 — Docs: start path, shard lock, timings, phase gaps
+
+Built:
+- Nothing in code. Docs only, then committed.
+- Start path (`02-data-model.md`, "Starting a workflow"): fence, `INSERT` the execution row,
+  append. On `23505`, roll back and look the run up by `(shard_id, start_request_id)`: found is an
+  idempotent retry, not found is "already running". The constraint name is not used to decide,
+  because a retry of a still-running start violates both unique indexes.
+- Phase 1: one in-process lock per shard from `task_id` allocation through commit, with a
+  failing-first ordering test; the two-connection test now starts a workflow instead of appending.
+- ADR-015 records the start path, the lock, the timings (lease 30 s, renew 10 s, `lock_timeout`
+  2 s, idle-in-transaction timeout 10 s) and shard bootstrap (`INSERT ... ON CONFLICT DO NOTHING`
+  at startup). The "still open" and "not chosen" notes for these are removed.
+- Phase 2 exit 5 (a failing workflow task retries with backoff, stays `RUNNING`, completes after
+  the fix). Phase 5 timer rate limit and jitter, with exit 4 (same-instant timers respect the
+  limit, none fires early). Interview notes tags and ledger updated for both.
+- `05-testing.md`: every number in the sample load report is now a placeholder.
+- ADR-013 was edited in place to point at ADR-015. It had not been committed, so this is not a
+  rewrite of history.
+
+Measured:
+- Nothing.
+
+Broken / in flight:
+- Still untested: the fencing protocol, the start path and the lock all wait for the Phase 1 tests.
+- `01-architecture.md` step n of the control loop lists no `WorkflowTaskStarted` before the final
+  `WorkflowTaskCompleted`, unlike step 3. The expected `placeOrder` history for Phase 1 exit 1
+  must be settled before that test is written.
+- The timer rate limit value L and the jitter bound are not chosen; Phase 5 decides them.
+
+Next:
+- Phase 1 plan: file list and failing-test order, reviewed before any code.
+
+## 2026-12-29 — Docs: fencing redesign before Phase 1
+
+Built:
+- Nothing in code. Docs only: `02-data-model.md` (write protocol, leases, task ids, event
+  field shapes and codes), `01-architecture.md` §2 and §4, `03-failure-modes.md` #3 and #9,
+  `04-phases.md` Phases 1 and 3, the checklist below, `08-interview-notes.md` and `README.md`.
+- `08-interview-notes.md` and `README.md` audited for unbuilt or unmeasured claims. Every such
+  claim in 08 is now tagged `[TARGET · Phase N]` with a claims ledger, invented numbers are
+  placeholders, and the resume bullet that said "guaranteed exactly-once effects" now says
+  what ADR-005 allows. README: Phase 0 marked done, "0 duplicate effects, 0 lost workflows"
+  replaced with `TBD`, planned modules and commands marked as not existing yet.
+- ADR-013: the single `UPDATE ... FROM shards` fencing check was unsound under READ COMMITTED.
+  Writes now share-lock the shard row first (`FOR SHARE`), then compare-and-set, then append;
+  acquire and renew are separate statements; `task_id = (range_id << 24) + counter`.
+- ADR-014: stable event codes and explicit JSON type names.
+- Phase 1 now includes the full fenced write and a failing-first two-connection test.
+
+Measured:
+- Nothing. The two-connection test is specified, not written.
+
+Broken / in flight:
+- The fencing design is untested until Phase 1 writes the two-connection test.
+- Acquire has a second case the brief did not spell out: the current owner (matching `owner_id`
+  and `range_id`) may acquire before expiry, to roll its range over on counter exhaustion.
+- An owner frozen mid-transaction holds the share lock until `idle_in_transaction_session_timeout`
+  kills its session (values and reasoning: ADR-015).
+- Task-id ordering needs a mechanism: the per-shard in-process lock (ADR-015).
+- Correction to the entry below: shard rows are needed in Phase 1 for the single shard, not
+  Phase 3 (the server creates them at startup, ADR-015).
+- Invariant 2 in `CLAUDE.md` is unchanged and still accurate; the mechanism lives in ADR-013.
+- Two gaps 08 flagged in the phase plan, now closed: the per-shard timer rate limit and jitter
+  (Phase 5, exit 4) and workflow-task infinite retry (Phase 2, exit 5).
+- Nothing is committed.
+
+Next:
+- Review this diff, then Phase 1, starting with the two-connection test.
 
 ## 2026-12-29 — Phase 0: skeleton and schema
 
@@ -138,7 +217,7 @@ Broken / in flight:
   in `DweJson`. Events are stored one per row, so this does not affect history.
 - `ux_exec_request`'s `WHERE ... IS NOT NULL` does not change behaviour in Postgres (NULLs are
   already distinct in unique indexes); only the catalog test pins it.
-- No rows are inserted into `shards`. Who creates them is a Phase 3 question.
+- No rows are inserted into `shards` yet. The server will create them at startup (ADR-015, Phase 1).
 - Server tests print a JDK "Sharing is only supported for boot loader classes" warning (test-JVM agent).
 
 Next:

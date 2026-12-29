@@ -20,8 +20,13 @@ CREATE TABLE shards (
 );
 ```
 
-`range_id` is the fencing token. It increments on every lease acquisition and never
-decreases. The ack levels let a new owner resume scanning without rescanning history.
+`range_id` is the fencing token. It increments on every lease **acquisition** and never
+decreases; **renewal does not touch it**. The ack levels let a new owner resume scanning
+without rescanning history. The server creates every shard row at startup with
+`INSERT INTO shards (shard_id) VALUES (:id) ON CONFLICT (shard_id) DO NOTHING`, so a
+restart never resets a `range_id`. The column defaults make a fresh row immediately
+acquirable. Bootstrap and the first acquire must be separate transactions: `now()` is the
+transaction's start time, so inside one transaction `lease_expires_at < now()` is false.
 
 ### `workflow_executions` — mutable state
 
@@ -95,8 +100,9 @@ CREATE TABLE transfer_tasks (
 ```
 
 Written in the same transaction as the history append. Deleted once pushed to matching
-and acknowledged. `task_id` comes from a per-shard sequence held by the owner, so
-ordering within a shard is preserved.
+and acknowledged. `task_id = (range_id << 24) + counter`, where the counter is held in
+memory by the shard owner (see "Task ids" below), so ordering within a shard is
+preserved across owners.
 
 ### `timer_tasks`
 
@@ -119,6 +125,8 @@ CREATE INDEX ix_timer_fire ON timer_tasks (shard_id, fire_at);
 Timer kinds: `0 USER_TIMER`, `1 ACTIVITY_SCHEDULE_TO_START`,
 `2 ACTIVITY_START_TO_CLOSE`, `3 ACTIVITY_RETRY`, `4 WORKFLOW_TASK_TIMEOUT`,
 `5 STICKY_TIMEOUT`, `6 WORKFLOW_RUN_TIMEOUT`.
+
+`task_id` comes from the same range-prefixed scheme as `transfer_tasks`.
 
 ### `activity_state` — attempts and the idempotency key
 
@@ -150,14 +158,58 @@ still looking correct in tests that never retry.
 
 Written by the server, read by the SDK during replay.
 
-| Group | Events |
+Every event carries `eventId` (dense, starts at 1) and `eventTime` (what `Workflow.now()`
+returns while replaying it), followed by the fields below. `event_type` is the SMALLINT
+written to `history_events.event_type`; the JSON `type` is the discriminator inside the
+serialized event. **Both are permanent** (ADR-014): never renumber, rename or reuse.
+
+| Group | Event (JSON `type`) | `event_type` | Fields |
+|---|---|---|---|
+| Lifecycle | `WorkflowExecutionStarted` | 1 | `workflowType`, `taskQueue`, `input`, `runTimeout` (optional) |
+| | `WorkflowExecutionCompleted` | 2 | `result` |
+| | `WorkflowExecutionFailed` | 3 | `failure` |
+| | `WorkflowExecutionTimedOut` | 4 | none |
+| | `WorkflowExecutionTerminated` | 5 | `reason` |
+| | `WorkflowExecutionContinuedAsNew` | 6 | `newRunId`, `input` |
+| Workflow task | `WorkflowTaskScheduled` | 10 | `taskQueue` |
+| | `WorkflowTaskStarted` | 11 | `scheduledEventId`, `workerId` |
+| | `WorkflowTaskCompleted` | 12 | `scheduledEventId` |
+| | `WorkflowTaskFailed` | 13 | `scheduledEventId`, `failure` |
+| | `WorkflowTaskTimedOut` | 14 | `scheduledEventId` |
+| Activity | `ActivityTaskScheduled` | 20 | `activityType`, `input`, `retryPolicy`, `timeouts`, `taskQueue` |
+| | `ActivityTaskStarted` | 21 | `scheduledEventId`, `attempt`, `workerId` |
+| | `ActivityTaskCompleted` | 22 | `scheduledEventId`, `result` |
+| | `ActivityTaskFailed` | 23 | `scheduledEventId`, `failure` |
+| | `ActivityTaskTimedOut` | 24 | `scheduledEventId`, `timeoutType` |
+| | `ActivityTaskCancelRequested` | 25 | `scheduledEventId` |
+| | `ActivityTaskCanceled` | 26 | `scheduledEventId` |
+| Timer | `TimerStarted` | 30 | `timerId`, `fireAfter` |
+| | `TimerFired` | 31 | `timerId` |
+| | `TimerCanceled` | 32 | `timerId` |
+| External | `WorkflowExecutionSignaled` | 40 | `signalName`, `input` |
+| | `WorkflowExecutionCancelRequested` | 41 | `reason` |
+| Marker | `MarkerRecorded` | 50 | `markerName`, `details` |
+
+Supporting types:
+
+| Type | Fields |
 |---|---|
-| Lifecycle | `WorkflowExecutionStarted`, `WorkflowExecutionCompleted`, `WorkflowExecutionFailed`, `WorkflowExecutionTimedOut`, `WorkflowExecutionTerminated`, `WorkflowExecutionContinuedAsNew` |
-| Workflow task | `WorkflowTaskScheduled`, `WorkflowTaskStarted`, `WorkflowTaskCompleted`, `WorkflowTaskFailed`, `WorkflowTaskTimedOut` |
-| Activity | `ActivityTaskScheduled`, `ActivityTaskStarted`, `ActivityTaskCompleted`, `ActivityTaskFailed`, `ActivityTaskTimedOut`, `ActivityTaskCancelRequested`, `ActivityTaskCanceled` |
-| Timer | `TimerStarted`, `TimerFired`, `TimerCanceled` |
-| External | `WorkflowExecutionSignaled`, `WorkflowExecutionCancelRequested` |
-| Marker | `MarkerRecorded` |
+| `Failure` | `type`, `message`, `stackTrace` |
+| `RetryPolicy` | `initialInterval`, `backoffCoefficient`, `maximumInterval`, `maximumAttempts` |
+| `ActivityTimeouts` | `scheduleToStart`, `startToClose` |
+| `TimeoutType` | `SCHEDULE_TO_START` or `START_TO_CLOSE` |
+
+Encoding rules:
+- `input`, `result` and `details` are JSON of any shape. An absent payload is an explicit
+  JSON `null`, never a missing field.
+- Instants are ISO-8601 UTC text (`2026-01-02T03:04:05.123Z`); durations are ISO-8601
+  (`PT5S`). Neither is ever a number.
+- Optional fields are omitted when absent.
+- `WorkflowExecutionStarted.runTimeout`, when present, arms a `WORKFLOW_RUN_TIMEOUT`
+  timer; its expiry appends `WorkflowExecutionTimedOut`.
+- `WorkflowExecutionContinuedAsNew.newRunId` is assigned by the server (ADR-012).
+- If this section and `dwe-common` disagree, the golden fixtures in
+  `dwe-common/src/test/resources/golden/` are the wire format; fix this document.
 
 `MarkerRecorded` is the escape hatch that makes non-deterministic values safe. It
 carries version markers (`Workflow.getVersion`) and side effects
@@ -187,33 +239,186 @@ only the input; the server assigns the new `run_id` and records it on the
 
 ## The conditional write
 
-This single statement is the correctness core. Every history mutation uses it.
+This is the correctness core. Every history mutation is **one transaction, in this
+order**, under READ COMMITTED. The reasoning is in ADR-013. There are two shapes: an
+**append** to an existing execution (this section) and a **start**, which has no
+execution row yet (next subsection but one).
 
 ```sql
--- inside one transaction, after inserting history_events and transfer_tasks rows
-UPDATE workflow_executions e
-   SET next_event_id  = :expected_next + :appended_count,
+BEGIN;
+
+-- (a) FENCE. Share-lock the shard row and check the token. The lock is held until COMMIT.
+SELECT range_id FROM shards WHERE shard_id = :shard_id FOR SHARE;
+--     no row, or range_id <> :my_range_id  ->  ROLLBACK. This owner has lost the shard.
+
+-- (b) COMPARE-AND-SET on the execution.
+UPDATE workflow_executions
+   SET next_event_id   = :expected_next + :appended_count,
        last_event_time = :now,
-       state          = :new_state
-  FROM shards s
- WHERE e.shard_id    = :shard_id
-   AND e.workflow_id = :workflow_id
-   AND e.run_id      = :run_id
-   AND e.next_event_id = :expected_next     -- optimistic concurrency
-   AND s.shard_id    = :shard_id
-   AND s.range_id    = :my_range_id;        -- fencing
+       state           = :new_state
+ WHERE shard_id      = :shard_id
+   AND workflow_id   = :workflow_id
+   AND run_id        = :run_id
+   AND next_event_id = :expected_next;
+--     0 rows  ->  ROLLBACK. The history moved; reload it and replay.
+
+-- (c) APPEND.
+INSERT INTO history_events ...;
+INSERT INTO transfer_tasks ...;   -- plus timer_tasks / activity_state rows the commands need
+
+COMMIT;                           -- the shard lock is released here, and only here
 ```
 
-Zero rows affected means one of two things, and the handling differs:
+Each step names its own failure, so nothing has to be re-read to tell them apart:
 
-| Cause | Detection | Action |
+| Step | Failure | Meaning | Action |
+|---|---|---|---|
+| (a) | `range_id` differs, or no shard row | the lease moved to another owner | **shut down this shard owner**; log WARN with both range ids |
+| (b) | zero rows affected | `next_event_id` moved: a signal or another task landed first | **reload history and replay** |
+
+### Why (a) takes a lock
+
+A fencing check that is only a *read* is not enough. The check and the commit are
+separated in time, and under READ COMMITTED a new owner's acquire can commit in that gap.
+The stale owner's transaction then commits too: two owners have both written to the
+shard. An earlier draft did the check as a join inside one `UPDATE ... FROM shards`,
+which has exactly this hole, because the join reads the shard row without locking it.
+
+`FOR SHARE` closes the gap. Acquire and renew `UPDATE` the same row and need an exclusive
+row lock, so they wait until every in-flight history write has committed or rolled back.
+A write that starts after an acquire has committed reads the new `range_id` in (a) and
+aborts. A write that committed did so while its owner still held the shard. Share rather
+than exclusive, so history writes do not serialise against each other.
+
+Rules that keep this true:
+- (a) comes first and shares a transaction with (b) and (c). In autocommit mode a
+  `SELECT ... FOR SHARE` releases its lock immediately and fences nothing, so the write
+  path must use a real transaction. The two-connection test in `04-phases.md` pins this.
+- Never release the lock early and never reorder the steps.
+- Because acquire waits behind in-flight writes, acquire runs with `lock_timeout = 2s`
+  and retries. The server's connections set `idle_in_transaction_session_timeout = 10s`
+  (on the connection, not the database), well below the 30 s lease TTL, so a frozen owner
+  holding an open transaction is killed by Postgres, its lock is released, and failover is
+  not blocked. See "Timing" below.
+- Keep write transactions short: no network call and no waiting on anything but the
+  per-shard lock between `BEGIN` and `COMMIT`.
+
+### Starting a workflow
+
+A new execution has no `workflow_executions` row, so step (b) cannot be a compare-and-set
+`UPDATE`. A start is the same transaction with (b) replaced by an `INSERT`:
+
+```sql
+BEGIN;
+
+-- (a) FENCE: identical to an append.
+SELECT range_id FROM shards WHERE shard_id = :shard_id FOR SHARE;
+
+-- (b) INSERT the execution row. Its two unique indexes do the idempotency and
+--     one-live-run checks.
+INSERT INTO workflow_executions
+       (shard_id, workflow_id, run_id, workflow_type, task_queue, state,
+        next_event_id, last_event_time, start_request_id)
+VALUES (:shard_id, :workflow_id, :run_id, :workflow_type, :task_queue, 0,
+        3, :now, :request_id);   -- 3 = the next id after the two events appended below
+
+-- (c) APPEND WorkflowExecutionStarted (event 1) and WorkflowTaskScheduled (event 2),
+--     plus the workflow transfer task.
+INSERT INTO history_events ...;
+INSERT INTO transfer_tasks ...;
+
+COMMIT;
+```
+
+| Step | Failure | Action |
 |---|---|---|
-| `range_id` moved | re-read `shards` | **shut down this shard owner**; it has lost the lease |
-| `next_event_id` moved | re-read execution | **reload history and replay**; a signal or another task landed first |
+| (a) | `range_id` differs, or no shard row | as for an append: shut down this shard owner |
+| (b) | unique violation, SQLSTATE `23505` | `ROLLBACK`, then decide by **looking**, below |
 
-Rolling both checks into one statement is what makes split-brain and the
-signal-versus-completion race fall out of the same mechanism rather than needing two
-designs. That is worth saying out loud in an interview.
+On a `23505`, roll back and look up the execution by `(shard_id, start_request_id)`:
+
+- **Found:** an idempotent retry. Return the existing run (`started = false`). This is the
+  `ux_exec_request` case.
+- **Not found:** the violation was `ux_exec_running`. Another run of this `workflow_id` is
+  live. Return "already running".
+
+Do not decide from the violated constraint's name alone. A retry of a start whose run is
+still `RUNNING` violates **both** indexes, and Postgres reports whichever it checks first,
+which is not something to depend on. Treating `ux_exec_running` as "already running" would
+turn an idempotent retry into an error. The lookup runs after the rollback, because an
+aborted transaction cannot run statements, and needs no fence: it reads committed data.
+
+Notes:
+- `INSERT ... ON CONFLICT DO NOTHING` is not used: it cannot say which index was hit.
+- A start with no `request_id` stores `NULL`, so only `ux_exec_running` applies.
+- `ux_exec_request` does not look at `state`, so a repeated `request_id` also returns a run
+  that has already finished. `ux_exec_running` covers only `state = 0`, so a `workflow_id`
+  may be started again once its previous run is closed, with a new `run_id`.
+
+## Leases
+
+Acquire and renew are separate statements. Merging them (an earlier draft used
+`owner_id = :me` inside one statement) means a renew would increment `range_id` and fence
+the owner's own in-flight writes every interval.
+
+```sql
+-- ACQUIRE: increments range_id. Allowed when the lease has expired, or when the current
+-- owner rolls its own range over (task-id exhaustion, below).
+UPDATE shards
+   SET range_id         = range_id + 1,
+       owner_id         = :me,
+       lease_expires_at = now() + interval '30 seconds'
+ WHERE shard_id = :shard
+   AND (lease_expires_at < now()
+        OR (owner_id = :me AND range_id = :my_range_id))
+RETURNING range_id;
+
+-- RENEW: extends the lease only. Never changes range_id or owner_id.
+UPDATE shards
+   SET lease_expires_at = now() + interval '30 seconds'
+ WHERE shard_id = :shard
+   AND owner_id = :me
+   AND range_id = :my_range_id;
+```
+
+Renew affecting zero rows means another owner has acquired the shard: stop writing and
+shut the shard down. Renew can succeed after the lease has expired if nobody acquired it
+in the meantime: `range_id` has not moved, so no one else can have written.
+
+### Timing
+
+| Setting | Value | Why |
+|---|---|---|
+| Lease TTL | 30 s | long enough that a GC pause does not cause a failover |
+| Renew every | 10 s | a third of the TTL: two renewals can be missed before the lease lapses |
+| `lock_timeout` on acquire | 2 s | acquire fails fast behind an in-flight write and retries, instead of holding a connection |
+| `idle_in_transaction_session_timeout` | 10 s, on the server's connections | a frozen owner's session dies about 10 s after its last statement, before the lease can expire, so its shared lock never delays failover |
+
+These are defaults and are configurable; tests may shorten them. A restarted server waits
+for the previous owner's lease to expire (up to 30 s) before its acquire succeeds.
+
+## Task ids
+
+`task_id = (range_id << 24) + counter`, for both `transfer_tasks` and `timer_tasks`.
+
+- The counter is in memory, starts at 0 on each acquisition, and increments per task.
+  Nothing is persisted per task, and a restarted owner acquires a higher `range_id`, so
+  ids are never reused.
+- Ids increase across owners because `range_id` does, and are unique because the
+  `(shard_id, task_id)` primary key is only written by the current range's owner.
+- A range holds 2^24 (16,777,216) ids. When the counter is exhausted the owner pauses
+  writes for the shard, runs **acquire** (the self-rollover case), adopts the new
+  `range_id`, resets the counter and resumes. `range_id` must stay below 2^39 for the
+  id to fit a positive `BIGINT`: far beyond reach.
+- Ids have gaps (rolled-back transactions consume counter values) and are not dense.
+  Consumers may rely on ordering only.
+- Ordering is enforced by **one in-process lock per shard**, taken just before the first
+  `task_id` of a write is allocated and released only after that write's transaction has
+  committed or rolled back. Writes to a shard therefore commit in `task_id` order, which is
+  what lets the transfer ack level advance over a contiguous prefix. Never allocate an id
+  outside the lock, and never release it before `COMMIT` or `ROLLBACK` returns.
+- Lock order is always the database share lock (step (a)) first, then the in-process lock.
+  No path takes them the other way round, so they cannot deadlock.
 
 ---
 

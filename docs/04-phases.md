@@ -31,14 +31,26 @@ container produces every table and index.
 **Goal.** A workflow with two activities completes end to end. This is the phase that
 proves the idea.
 
-- `StartWorkflow` appends `WorkflowExecutionStarted` + `WorkflowTaskScheduled` in one tx
+- `StartWorkflow`, in one transaction: fence, `INSERT` the `workflow_executions` row, then
+  append `WorkflowExecutionStarted` + `WorkflowTaskScheduled`. A repeated `request_id`
+  returns the existing run; a second live run of one `workflow_id` is "already running"
+  (`02-data-model.md`, Starting a workflow)
 - In-process matching with long-poll
 - Worker SDK: deterministic single-threaded executor, `Workflow.newActivityStub()`
 - Replay engine: on each task, replay history and resolve completed activities from
   recorded results
 - Command validation against history
 - Activity worker: poll, execute, report
-- Conditional write on `next_event_id` (fencing comes in Phase 3)
+- Every later history write, in one transaction and in this order: fence (`FOR SHARE` on
+  the shard row, check `range_id`), compare-and-set on `next_event_id`, then append
+  (`02-data-model.md`, ADR-013). Invariant 2 holds from the first write.
+- Shard bootstrap: the server creates shard rows at startup with `INSERT ... ON CONFLICT
+  DO NOTHING`, then acquires shard 0 with the acquire statement. Lease 30 s,
+  `lock_timeout` 2 s on acquire, `idle_in_transaction_session_timeout` 10 s on the server's
+  connections (ADR-015). No renewal loop, failover or stale-owner shutdown yet: those are
+  Phase 3.
+- One in-process lock per shard, held from `task_id` allocation through commit or rollback,
+  so writes to a shard commit in `task_id` order (`02-data-model.md`, Task ids)
 - Demo workflow: `placeOrder` with `charge` then `reserve`
 
 **Exit criteria.**
@@ -46,9 +58,51 @@ proves the idea.
    event sequence exactly.
 2. Kill the worker between `charge` and `reserve`, restart it, and the workflow
    completes with `charge` executed exactly once (assert on a counting mock).
+3. The fence is a lock, not a read: with two real connections, a lease acquisition
+   blocks while a history write is open (first test below).
+4. Concurrent writes to one shard commit in `task_id` order (second test below).
 
-This second test is the moment the project becomes real. Everything after it is
-hardening.
+Criterion 2, the worker kill, is the moment the project becomes real. Everything after it
+is hardening.
+
+**Failing-first test for criterion 3.** Write it before the write path exists, against
+the Testcontainers Postgres, with no mocks and two real JDBC connections (autocommit off):
+
+1. Connection A begins a `StartWorkflow` on shard 0 at `range_id` 1: step (a) `FOR SHARE`,
+   the (b) `INSERT` of the `workflow_executions` row, and (c) the two start events and the
+   transfer task. **A does not commit.**
+2. Connection B, on its own thread, runs the acquire statement.
+3. Assert B is blocked. Prove it from the database, not with a sleep: poll
+   `pg_stat_activity` until B's backend reports `wait_event_type = 'Lock'`, and assert
+   B's result is still unavailable.
+4. A commits. Assert B now completes and returns `range_id` 2.
+5. The mirror: a `StartWorkflow` that begins afterwards with `range_id` 1 fails in step
+   (a), rolls back, and leaves no row in `workflow_executions`, `history_events` or
+   `transfer_tasks`.
+6. The companion: two starts of different workflow ids on the same shard do not block each
+   other. This pins `FOR SHARE` against someone "fixing" a slowdown by switching to
+   `FOR UPDATE`.
+
+Prove the test can fail for the right reason before trusting it: it must be red against
+the first-draft single `UPDATE ... FROM shards` join (B completes immediately) and against
+step (a) run in autocommit mode (B completes immediately because the lock is gone). Only
+then build the real write path.
+
+**Failing-first test for criterion 4.** Two writers on one shard, different executions,
+with a test-only hook that runs after `task_id` allocation and before commit. Synchronise
+with latches, not sleeps:
+
+1. Writer W1 allocates its `task_id` and stops at the hook, before commit.
+2. Writer W2 starts. Assert W2 has **not** allocated an id: it is blocked on the shard's
+   lock, so the hook has not fired for W2.
+3. Release W1. Both commit. Assert W1's `task_id` is lower than W2's, and, polling from a
+   third connection throughout, that no snapshot ever shows W2's task row without W1's.
+4. Stress variant: 50 writers with random pauses at the hook. Every snapshot a poller
+   takes shows a contiguous run of `task_id`s: no id is visible while a lower one is not.
+   (No rollbacks in this test, so there are no legitimate gaps.)
+
+Red first: with no in-process lock, step 2 fails because W2 allocates a higher id and
+commits first. Run it red before adding the lock.
 
 ---
 
@@ -74,6 +128,10 @@ hardening.
 3. A workflow that sleeps 5 seconds completes correctly when the worker is restarted
    during the sleep.
 4. All retry attempts of one activity receive the **same** idempotency key.
+5. A workflow task that always fails keeps retrying with exponential backoff, the run
+   stays `RUNNING` (`workflow_executions.state` is 0 throughout, never `FAILED`), and once
+   the workflow code is fixed the run completes from its history. Assert that the retry
+   delays grow.
 
 ---
 
@@ -82,8 +140,12 @@ hardening.
 **Goal.** More than one history process, safely.
 
 - `hash(workflow_id) % N` routing in the frontend
-- Lease acquisition and renewal with `range_id` increment
-- Every history write conditional on `range_id`
+- Lease renewal loop (every 10 s), plus acquisition on expiry and `range_id` rollover on
+  task-id exhaustion. Acquire increments `range_id`; renew only extends the lease
+- Every history write conditional on `range_id`: built in Phase 1, proven here against a
+  second process
+- Prove the Phase 1 timeouts hold under a real freeze: an owner `SIGSTOP`ped mid-write has
+  its session killed within 10 s, and failover completes without waiting on its lock
 - Stale-owner self-shutdown on fencing rejection
 - Shard reload on acquisition: rebuild timer wheel, resume transfer scan from ack level
 - Kafka for task transfer, keyed by `shard_id`, with the outbox scan as backstop
@@ -124,6 +186,7 @@ hardening.
 **Goal.** Make the tradeoffs measurable.
 
 - Sticky execution cache and sticky task queues
+- Per-shard timer firing rate limit and jitter: timers stay late-but-never-early
 - Sticky timeout tuning, with the latency-vs-recovery curve plotted
 - `ContinueAsNew` and history size limits
 - S3 payload offload above 256 KB
@@ -137,6 +200,11 @@ hardening.
    run bounded and measured.
 3. Under 2× saturation, schedule-to-start latency rises while end-to-end error rate
    stays at zero — demonstrating backpressure rather than collapse.
+4. Timers due at the same instant respect the per-shard rate limit and none fires early.
+   Schedule N timers, with N well above the limit L, all with the same `fire_at`. Assert
+   that every timer fires at or after its `fire_at`, that no one-second window contains
+   more than L firings on a shard, and that all N eventually fire. L and the jitter bound
+   are configuration; their values are chosen in Phase 5 and recorded in an ADR.
 
 ---
 

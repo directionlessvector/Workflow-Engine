@@ -2,10 +2,17 @@
 
 A from-scratch durable execution engine in Java — a minimal, honest Temporal.
 
-It runs multi-step business processes so they finish correctly even when servers crash,
-restart, or time out halfway through.
+It is being built to run multi-step business processes so they finish correctly even
+when servers crash, restart, or time out halfway through.
 
-**Stack:** Java 21 · Spring Boot 3 · PostgreSQL · Kafka · AWS (ECS, MSK, RDS, S3) · Terraform
+> **Status (2026-12-29).** Phase 0 is built and tested: the Gradle skeleton, a Spring Boot
+> health endpoint, the Postgres schema, and the event and command types. Replay, matching,
+> fencing, idempotency keys, the chaos suite and every number on this page are **design
+> targets** until their phase passes. "The core idea" and "Architecture at a glance" below
+> describe that design, not shipped behaviour. See [Status](#status).
+
+**Stack:** Java 21 · Spring Boot 3 · PostgreSQL (built) · Kafka (planned, Phase 3, on the
+cut list) · AWS (ECS, MSK, RDS, S3) and Terraform (planned, Phase 6, on the cut list)
 
 ---
 
@@ -27,11 +34,13 @@ where it was. Teams patch this with status columns, cron sweepers, and retry log
 smeared across every service. It is the single most common source of
 "charged but not shipped" bugs.
 
-DWE solves it once, for every process.
+DWE's goal is to solve it once, for every process.
 
 ---
 
 ## The core idea
+
+*Design. Phase 1 is the first proof.*
 
 Workflow code is a **pure function of its event history**.
 
@@ -50,6 +59,8 @@ crash never happened.
 ---
 
 ## Architecture at a glance
+
+*Design. Only the schema and the event and command types exist today.*
 
 ```
             ┌──────────────┐        ┌──────────────┐        ┌──────────────┐
@@ -70,7 +81,8 @@ replays, and whatever the code does next it reports back as **commands**
 (`ScheduleActivityTask`, `StartTimer`, `CompleteWorkflowExecution`). The server validates
 those commands against history and appends them as events.
 
-Two invariants carry the whole design:
+Two invariants carry the whole design. Both are targets: built in Phase 1, proven by
+the tests in Phases 1 to 4.
 
 1. **The history append and the outbound task row are written in one transaction.**
    A separate processor moves the row to the task queue. The task is never lost; at
@@ -85,7 +97,7 @@ Two invariants carry the whole design:
 
 | Phase | Name | State |
 |---|---|---|
-| 0 | Skeleton + schema | not started |
+| 0 | Skeleton + schema | done (2026-12-29) |
 | 1 | Single-shard core loop | not started |
 | 2 | Determinism + idempotency | not started |
 | 3 | Sharding, leases, fencing | not started |
@@ -105,7 +117,7 @@ See [docs/04-phases.md](docs/04-phases.md) for exit criteria and
 - Workflows started/sec: `TBD`
 - Activities executed/sec: `TBD`
 - p99 schedule-to-start latency at saturation: `TBD`
-- Chaos run: `TBD` workflows, `TBD` induced kills, 0 duplicate effects, 0 lost workflows
+- Chaos run: `TBD` workflows, `TBD` induced kills, `TBD` duplicate effects, `TBD` lost workflows
 - Replay cost: `TBD` ms per 1k history events
 - Shard failover recovery: `TBD` ms p99
 
@@ -122,7 +134,7 @@ See [docs/04-phases.md](docs/04-phases.md) for exit criteria and
 | [05-testing.md](docs/05-testing.md) | Invariants, replay fixtures, chaos, load |
 | [06-decisions.md](docs/06-decisions.md) | ADRs: what was chosen and what was given up |
 | [07-progress.md](docs/07-progress.md) | Running build log |
-| [08-interview-notes.md](docs/08-interview-notes.md) | Pitch, Q&A drills, resume bullets |
+| [08-interview-notes.md](docs/08-interview-notes.md) | Pitch, Q&A drills, resume bullets (claims tagged TARGET until proven) |
 
 ---
 
@@ -132,10 +144,10 @@ See [docs/04-phases.md](docs/04-phases.md) for exit criteria and
 dwe-common/     event + command types, serialization
 dwe-server/     frontend, history, matching, timer + transfer processors
 dwe-sdk/        worker, deterministic executor, Workflow/Activity APIs
-dwe-sim/        deterministic simulation harness (seeded failure injection)
-dwe-examples/   order-fulfilment demo workflows
-dwe-loadtest/   k6 / Gatling scripts
-infra/          Terraform
+dwe-sim/        deterministic simulation harness (planned, Phase 4; not created yet)
+dwe-examples/   order-fulfilment demo workflows (empty until Phase 1)
+dwe-loadtest/   k6 / Gatling scripts (planned, Phase 6; not created yet)
+infra/          Terraform (planned, Phase 6; not created yet)
 graphify-out/   knowledge graph (generated; rebuilt whole, large diffs expected)
 docs/           numbered reference docs + superpowers/plans/ for per-task plans
 ```
@@ -150,11 +162,19 @@ in `docs/superpowers/plans/` and the durable outcome of each plan is logged in
 
 ## Running locally
 
+Works today (Phase 0):
+
 ```bash
-docker compose up -d postgres kafka       # deps
-./gradlew :dwe-server:bootRun             # server on :8080
-./gradlew :dwe-examples:bootRun           # worker polling the default task queue
-./gradlew :dwe-sim:run --args="--seed 42 --workflows 10000 --kill-rate 0.05"
+docker compose up -d postgres             # Postgres 16; Kafka arrives with Phase 3
+./gradlew :dwe-server:bootRun             # server on :8080, GET /actuator/health
+./gradlew test                            # needs Docker for the Testcontainers tests
+```
+
+Planned, does not exist yet:
+
+```bash
+./gradlew :dwe-examples:bootRun           # Phase 1: worker polling the default task queue
+./gradlew :dwe-sim:run --args="--seed 42 --workflows 10000 --kill-rate 0.05"   # Phase 4
 ```
 
 ## Non-goals

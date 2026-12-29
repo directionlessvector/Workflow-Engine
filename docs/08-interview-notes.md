@@ -2,6 +2,32 @@
 
 How to talk about this. The project is only worth what you can explain in the room.
 
+> **Status as of 2026-12-29.** Phase 0 is built: Gradle skeleton, Spring Boot health
+> endpoint, the Postgres schema, and the event and command types. **Nothing else in this
+> file is built or measured yet.** Every claim that is not yet true carries a
+> **[TARGET · Phase N]** tag naming the phase whose exit criterion will prove it.
+>
+> **The rule:** do not say a tagged sentence out loud, or put it on a resume, until its
+> tag is gone. Remove a tag only when the named exit criterion passes and the evidence
+> is in `07-progress.md`. Numbers are placeholders (`<N>`) until a real run fills them.
+
+## Claims ledger
+
+| Claim | Proven by | Evidence |
+|---|---|---|
+| A worker killed mid-workflow resumes and the activity ran once | Phase 1, exit 2 | TBD |
+| The fence is a lock: acquire blocks while a history write is open | Phase 1, exit 3 | TBD |
+| Non-determinism is detected and history stays valid | Phase 2, exit 1 | TBD |
+| Activity failures exhaust retries, then fail the run | Phase 2, exit 2 | TBD |
+| All retries of one activity share one idempotency key | Phase 2, exit 4 | TBD |
+| Workflow task failures retry forever with backoff, run stays RUNNING, completes after the fix | Phase 2, exit 5 | TBD |
+| Timers due at the same instant respect the per-shard limit and none fires early | Phase 5, exit 4 | TBD |
+| A stale shard owner's write is rejected after a pause | Phase 3, exit 1 | TBD |
+| Invariants I1–I7 hold under random kills at `<W>` workflows | Phase 4, exit 1 | TBD |
+| A failure reproduces from its seed | Phase 4, exit 2 | TBD |
+| A 100,000-iteration loop completes via `ContinueAsNew` | Phase 5, exit 2 | TBD |
+| Throughput and latency figures | Phase 6 (saturation behaviour: Phase 5, exit 3) | TBD |
+
 ---
 
 ## The 90-second pitch
@@ -10,23 +36,25 @@ How to talk about this. The project is only worth what you can explain in the ro
 > when a server dies halfway through. You end up charged but not shipped. Teams patch
 > it with status columns and cron sweepers, and it stays buggy.
 >
-> I built a durable execution engine that solves it generically. Workflow code is
-> written as ordinary sequential Java, but the engine records every step to an
-> append-only history. After a crash, a different worker replays that history: each
-> completed step returns its stored result instead of running again, so execution
-> fast-forwards to exactly where it died and continues. To the user's code, the crash
-> never happened.
+> I built a durable execution engine that solves it generically. **[TARGET · Phase 1]**
+> Workflow code is written as ordinary sequential Java, but the engine records every
+> step to an append-only history. After a crash, a different worker replays that
+> history: each completed step returns its stored result instead of running again, so
+> execution fast-forwards to exactly where it died and continues. To the user's code,
+> the crash never happened. **[TARGET · Phase 1, exit 2]**
 >
 > The interesting problems were the ones replay creates. Workflow code has to be
-> deterministic, so I built runtime divergence detection. Side effects can still
-> duplicate in the window between doing something and recording it, so the engine hands
-> every activity a stable idempotency key. And two processes can both think they own a
-> shard after a GC pause, so every write is fenced with a lease token checked in the
-> database.
+> deterministic, so I built runtime divergence detection. **[TARGET · Phase 2, exit 1]**
+> Side effects can still duplicate in the window between doing something and recording
+> it, so the engine hands every activity a stable idempotency key.
+> **[TARGET · Phase 2, exit 4]** And two processes can both think they own a shard after
+> a GC pause, so every write is fenced with a lease token checked in the database.
+> **[TARGET · write path in Phase 1; stale-owner rejection in Phase 3, exit 1]**
 >
 > I validated it with a seeded simulation harness that kills workers and shard owners at
-> random — 10,000 workflows, several hundred induced failures, zero invariant
-> violations, and any failure reproduces exactly from its seed.
+> random — `<W>` workflows, `<K>` induced failures, `<V>` invariant violations, and any
+> failure reproduces exactly from its seed. **[TARGET · Phase 4, exits 1–2. The plan is
+> 10,000 workflows and zero violations; those are goals, not results.]**
 
 Then stop. Let them pick the thread.
 
@@ -40,16 +68,23 @@ You don't. Exactly-once execution does not exist — there is no ordering of "do
 effect" and "record that you did it" that survives a crash between them. What you get is
 at-least-once delivery plus an idempotent receiver. The engine's job is to supply a key
 that is stable across every retry, derived from `(run_id, scheduled_event_id)` and
-explicitly excluding the attempt number. Whether the effect is truly once depends on the
-downstream honouring that key.
+explicitly excluding the attempt number. **[TARGET · Phase 2, exit 4: nothing generates
+the key yet; only the `activity_state.idempotency_key` column exists.]** Whether the
+effect is truly once depends on the downstream honouring that key.
 
 **"What if two workers both think they own a shard?"**
 
 That is the GC-pause scenario, and it's the reason I used fencing tokens rather than a
 lock. A lock tells you that you *had* ownership; it cannot stop a paused process from
 writing after its lease expired. So the lease carries a monotonically increasing
-`range_id` that is checked in the `WHERE` clause of every write. The stale owner's write
-affects zero rows and it shuts itself down.
+`range_id` that every write transaction checks first, under a shared lock on the shard
+row held until commit. A new owner's acquire needs the exclusive lock, so it cannot
+commit between a write's check and its commit. **[TARGET · Phase 1 builds the write path
+and proves the lock with the two-connection test.]** The stale owner fails the check and
+shuts itself down. **[TARGET · Phase 3, exit 1: renewal, failover and shutdown are not
+built.]** (A plain read of the token is not enough: under READ COMMITTED the new owner
+can commit in the gap. That was my first design, and ADR-013 is why it changed. This part
+is true today: it is in the docs.)
 
 The nuance worth adding: that protects the log, not the world. Before its write failed,
 the zombie may already have dispatched an activity that a worker executed. So fencing
@@ -63,6 +98,7 @@ with backoff and leaves the run stalled but alive, because a code bug is fixable
 failing 10,000 live business processes over a null pointer is worse than stalling them
 until a patch ships. An activity failure exhausts its retry policy and then fails the
 run, because that's the outside world saying no, which is information the workflow needs.
+**[TARGET · Phase 2. Activity side: exit 2. Workflow-task side: exit 5.]**
 
 **"What breaks at scale?"**
 
@@ -70,10 +106,12 @@ History growth, first. Replay is O(events), so a workflow looping 100,000 times 
 slower until it can't finish inside a task timeout. I capped events per run and used
 `ContinueAsNew`, which starts a fresh run carrying state forward with an empty history.
 It's not transparent — the workflow author has to structure for it.
+**[TARGET · Phase 5, exit 2: limits and `ContinueAsNew` are not built.]**
 
 Second, timer herds. 100,000 workflows sleeping until midnight all wake at once, so
 firing is rate-limited per shard with jitter, and timers are specified as
-late-but-never-early.
+late-but-never-early. **[TARGET · Phase 5, exit 4. The timer processor itself is
+Phase 2; the rate limit and jitter are Phase 5.]**
 
 **"How do you deploy a change to workflow code?"**
 
@@ -81,8 +119,11 @@ This is the hardest part and I'll be honest that I documented it rather than ful
 building it. Three strategies: version markers in code, which leaves permanent `if
 (version == 1)` branches; build-ID pinning, which means keeping old workers alive until
 old runs drain, potentially for weeks; or drain-and-cut-over, which costs deployment
-velocity. I built the marker plumbing that makes the first possible. There's no clean
-answer, and claiming otherwise would be the wrong signal.
+velocity. I built the marker plumbing that makes the first possible.
+**[TARGET · Phase 2: today only the `MarkerRecorded` event and `RecordMarker` command
+types exist; nothing records or reads a marker.]** There's no clean answer, and claiming
+otherwise would be the wrong signal. (The documented-not-built part is true today: see
+failure mode 8 and ADR-011.)
 
 **"What would you do differently?"**
 
@@ -90,6 +131,8 @@ Static bytecode analysis for determinism. Runtime detection only catches diverge
 the replay where it happens, so a latent non-determinism can sit in production for
 weeks. Temporal does it at the bytecode level. I chose the chaos suite over that with
 the time I had, and I'd stand by the prioritisation, but it's the real gap.
+**[TARGET · Phase 4: the choice is recorded in ADR-009, but the chaos suite does not
+exist yet.]**
 
 ---
 
@@ -109,44 +152,61 @@ If asked to draw it, go in this order and stop after each to check they're with 
 Do not start at the shard diagram. Starting with infrastructure before the replay idea
 loses the room.
 
+This is a drawing of the design. Say "this is how it works" only for steps 1–4 after
+Phase 1 passes; until then say "this is the design".
+
 ---
 
 ## Resume bullets
 
-Fill the numbers from real runs. Placeholders read worse than no bullet.
+**Draft only. Not usable until the tags are gone.** Fill every placeholder from a real
+run, and say what hardware produced it. If a bullet cannot be completed, drop it.
 
-> **Durable Workflow Engine** — Java 21, Spring Boot, PostgreSQL, Kafka, AWS
+> **Durable Workflow Engine** — Java 21, Spring Boot, PostgreSQL
+>
+> Add Kafka only after Phase 3 ships, and AWS only after Phase 6 ships. Both are on the
+> cut list in `04-phases.md`.
 >
 > - Built a durable execution engine that runs multi-step processes as replayable event
->   histories, sustaining **N** workflows/sec and **M** activities/sec with p99
->   schedule-to-start latency of **X** ms.
-> - Guaranteed exactly-once effects under worker and coordinator failure using fencing
->   tokens on leased shards, transactional-outbox task dispatch, and stable per-activity
->   idempotency keys.
+>   histories, sustaining `<N>` workflows/sec and `<M>` activities/sec with p99
+>   schedule-to-start latency of `<X>` ms on `<hardware>`.
+>   **[TARGET · Phase 6 load test]**
+> - Made activity side effects safe under worker and coordinator failure using
+>   lease-fenced shard writes, transactional-outbox task dispatch, and stable
+>   per-activity idempotency keys, so a downstream that honours the key applies each
+>   effect once. **[TARGET · Phases 1–3]**
 > - Validated with a seeded deterministic simulation harness injecting worker kills,
->   lease expiries, and duplicate deliveries: **10,000** workflows, **N** induced
->   failures, zero violations of seven state-machine invariants, with every failure
->   reproducible from its seed.
+>   lease expiries, and duplicate deliveries: `<W>` workflows, `<K>` induced failures,
+>   `<V>` violations of seven state-machine invariants, with every failure reproducible
+>   from its seed. **[TARGET · Phase 4]**
 
 Pick two of the three for the resume; keep the third for the cover letter or the
 conversation.
+
+*Wording note:* the second bullet used to say "guaranteed exactly-once effects". That
+contradicts ADR-005 and the rule below. The engine guarantees a stable key, not
+exactly-once effects, so the bullet says what the engine guarantees and what depends on
+the downstream.
 
 ---
 
 ## One-liners worth having ready
 
 - *"Replay isn't the recovery path, it's the normal path — which is why recovery is
-  well-tested by construction."*
+  well-tested by construction."* **[TARGET · Phase 1: it is a design argument until the
+  worker-kill test passes.]**
 - *"Fencing tokens give you a correct state machine; idempotency keys give you correct
   effects."*
 - *"Schedule-to-start latency is the saturation signal. If it climbs, you're
-  worker-starved, not store-starved."*
+  worker-starved, not store-starved."* **[TARGET · Phase 5, exit 3, demonstrates it.]**
 - *"A test that fails without a reproducible seed is a test that gets ignored."*
 
 ---
 
 ## What not to do
 
+- Don't say a **[TARGET]** sentence until its tag is gone. An unbuilt feature stated as
+  done is the fastest way to lose a room, and the follow-up question is always "show me".
 - Don't call it "a Temporal clone". Call it a minimal durable execution engine and name
   what you left out. Overclaiming invites a question you can't answer.
 - Don't lead with the tech stack. Lead with the charged-but-not-shipped problem.

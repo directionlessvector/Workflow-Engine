@@ -69,14 +69,38 @@ and the engine cannot fix that.
 process acquires the shard with `range_id = 44`, and the first wakes up and writes
 with `range_id = 43`.
 
-**Mitigation.** The conditional write fails (zero rows affected), the stale owner
-detects it, and the process relinquishes the shard and shuts down its workers for it.
+**Mitigation.** Every write transaction begins by share-locking the shard row and
+checking `range_id` (`FOR SHARE`), and holds that lock to commit. The stale owner fails
+the check, detects the lost lease, and the process relinquishes the shard and shuts down
+its workers for it. Lease acquire and renew are separate statements, and a renew can
+never change `range_id`.
+
+**Why not one conditional `UPDATE`?** The first design checked `range_id` by joining
+`shards` inside the execution update. That reads the shard row without locking it, and
+under READ COMMITTED the new owner's acquire can commit after the check and before the
+stale owner's commit: both writes land. Taking the lock closes the gap, because acquire
+needs an exclusive lock on that row and so waits for every in-flight write (ADR-013).
 
 **Residual risk — the twist most people miss.** Before its write failed, the zombie
 may already have pushed an activity task to matching, and a worker may already have
 executed it. History stays correct; *the side effect ran twice*. Fencing protects the
 log, not the world. This is exactly why #2 exists as a separate layer, and articulating
 that layering is the strongest single thing to bring to a design round.
+
+**Residual risk — the cost of the lock.** Acquire waits behind in-flight writes, so an
+owner frozen mid-transaction (`SIGSTOP`, a stalled VM) holds the shared lock. Mitigated:
+server connections set `idle_in_transaction_session_timeout = 10s`, so Postgres kills the
+frozen session and releases the lock about 10 s after its last statement, well before the
+30 s lease can expire, and acquire runs with `lock_timeout = 2s` and retries instead of
+hanging. Failover time is therefore set by the lease TTL, not by the lock. A freeze that
+lands *between* transactions costs nothing: the lease simply expires.
+
+**Residual risk — task id order.** `task_id = (range_id << 24) + counter` is ordered
+across owners, but within a range ids commit in order only because every write holds a
+per-shard in-process lock from id allocation through commit. Without it, a later id could
+commit first and the transfer ack level could move past an uncommitted task, losing it
+(invariant I4). A Phase 1 test pins this; allocating ids outside the lock, or releasing it
+before commit, is a bug.
 
 ## 4. History growth
 
@@ -160,8 +184,11 @@ completes the run is being validated. Append both and you get a run that is comp
 computed against history version N; if the signal landed first, history is at N+1 and
 the write is rejected. The worker replays with the signal visible and decides again.
 
-Worth noting that this falls out of the *same* conditional-write statement as fencing —
-one mechanism, two classes of bug.
+Worth noting that this is the same write transaction as fencing: step (a) fences on
+`range_id`, step (b) compares and sets `next_event_id`, and each rejects a different class
+of bug. They are two steps of one transaction, not one statement. An earlier draft rolled
+both into a single `UPDATE`, which is sound for the signal race but not for fencing
+(ADR-013).
 
 **Residual risk.** Under a heavy signal rate, a workflow can livelock: every task gets
 invalidated by the next signal before it commits. Needs a bounded retry with a

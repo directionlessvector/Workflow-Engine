@@ -39,8 +39,9 @@ Per shard it owns:
 - the timer queue
 - the transfer (outbox) queue
 
-All mutations go through a single writer per shard, which is what makes the
-conditional-write scheme sufficient.
+Writes to a shard are serialised at their tail by one in-process lock per shard, held
+from task id allocation through commit, which keeps task ids committing in order (see §4).
+Fencing does not depend on it: fencing holds even against a second, stale writer.
 
 ### Matching service
 
@@ -79,7 +80,9 @@ Take `placeOrder` with two activities. Every numbered line is a real state trans
 
 ```
  1. StartWorkflow(placeOrder, order-123)
-      tx: append [WorkflowExecutionStarted(e1), WorkflowTaskScheduled(e2)]
+      tx: fence (share-lock the shard row, check range_id)
+          insert the workflow_executions row (next_event_id = 3)
+          append [WorkflowExecutionStarted(e1), WorkflowTaskScheduled(e2)]
           insert transfer_task(workflow_task)
       commit → push to matching
 
@@ -128,20 +131,47 @@ well-tested by construction: it runs on every single step.
 
 A shard owner holds a lease with a monotonically increasing `range_id`.
 
+Acquire and renew are two statements. Acquire increments `range_id`; renew only extends
+the lease, and only while `owner_id` and `range_id` both still match. (Canonical SQL is
+in `02-data-model.md`.)
+
 ```sql
--- acquire or renew
+-- acquire: lease expired, or the current owner rolling its own range over
 UPDATE shards
    SET range_id = range_id + 1,
        owner_id = :me,
        lease_expires_at = now() + interval '30 seconds'
  WHERE shard_id = :shard
-   AND (lease_expires_at < now() OR owner_id = :me)
+   AND (lease_expires_at < now()
+        OR (owner_id = :me AND range_id = :my_range_id))
 RETURNING range_id;
+
+-- renew: extends only
+UPDATE shards
+   SET lease_expires_at = now() + interval '30 seconds'
+ WHERE shard_id = :shard AND owner_id = :me AND range_id = :my_range_id;
 ```
 
-Every subsequent write by that owner carries its `range_id` and is rejected if the
-shard's current `range_id` has moved on. A process that paused for a long GC wakes
-up, writes with a stale `range_id`, gets zero rows affected, and kills itself.
+Every history write is one transaction that starts by share-locking the shard row and
+checking its `range_id` (`SELECT range_id FROM shards WHERE shard_id = ? FOR SHARE`),
+then compare-and-sets `next_event_id`, then appends. The lock is held to commit.
+
+That lock is what makes fencing real. Acquire needs an exclusive lock on the same row,
+so it cannot commit between a write's check and the write's commit, and a write that
+begins after an acquire sees the new `range_id` and aborts. A process that paused for a
+long GC wakes up, fails the check in step (a), and kills itself. A check that was only a
+read would let the stale write commit after the new owner took over (ADR-013).
+
+Task ids carry the range: `task_id = (range_id << 24) + counter`, the counter held in
+memory by the owner. A restarted or replacement owner acquires a higher `range_id`, so
+ids are ordered across owners with nothing persisted per task. If the counter is
+exhausted the owner acquires a new `range_id` itself.
+
+Within a range, ids commit in order because each write holds the shard's in-process lock
+from id allocation through commit. The lock order is always the database share lock first,
+then this one. Timings: lease 30 s, renewed every 10 s, `lock_timeout` 2 s on acquire,
+`idle_in_transaction_session_timeout` 10 s on the server's connections (`02-data-model.md`,
+Timing).
 
 **The important nuance:** fencing protects the *log*, not the *world*. Before its
 write failed, the zombie owner may already have pushed an activity task to matching,

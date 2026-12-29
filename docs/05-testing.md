@@ -167,18 +167,19 @@ Not "how fast is it" but "how does it behave at the edge".
 | Replay cost sweep (100 → 50k events) | O(history) confirmed, and the practical ceiling |
 | Kill 1 of 3 history nodes under load | failover impact on p99 |
 
-Report format, with every number reproducible:
+Report format, with every number reproducible. Every value below is a placeholder; a
+number goes in only when a real run produced it, with the command that reproduced it:
 
 ```
-Configuration: 3 history nodes, 512 shards, RDS db.r6g.large, 6 workers
-Workflows started:        1,840 /sec sustained
-Activities executed:      5,520 /sec sustained
-p50 schedule-to-start:    11 ms
-p99 schedule-to-start:    94 ms
-p99 at 2x saturation:     1,340 ms  (error rate still 0)
-Failover p99 impact:      +210 ms for 3.2 s after node kill
-Replay cost:              0.8 ms per 1k events
-Chaos: 10,000 workflows, 487 induced kills, 0 I1-I7 violations
+Configuration: <H> history nodes, <S> shards, <DB instance type>, <W> workers
+Workflows started:        <N> /sec sustained
+Activities executed:      <M> /sec sustained
+p50 schedule-to-start:    <X50> ms
+p99 schedule-to-start:    <X99> ms
+p99 at 2x saturation:     <X2> ms  (error rate <E>)
+Failover p99 impact:      +<F> ms for <T> s after node kill
+Replay cost:              <R> ms per 1k events
+Chaos: <C> workflows, <K> induced kills, <V> I1-I7 violations
 ```
 
 The last line is the one that gets the follow-up question, which is exactly what you
