@@ -1,0 +1,7 @@
+{
+  "type": "TimerStarted",
+  "eventId": 19,
+  "eventTime": "2026-01-02T03:04:05.123Z",
+  "timerId": "timer-1",
+  "fireAfter": "PT5S"
+}

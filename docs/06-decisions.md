@@ -194,3 +194,24 @@ suite exists.
 **Consequence.** An honest limitation, documented in the README's non-goals. Preferable
 to a half-built versioning scheme that would collapse under the first question about
 draining long-running workflows.
+
+---
+
+## ADR-012 — The server assigns the next run id on ContinueAsNew
+
+**Context.** `ContinueAsNewWorkflowExecution` closes the current run and starts a new
+one under the same `workflow_id`. The first draft of the command carried a `newRunId`
+chosen by the worker.
+
+**Decision.** The command carries only `input`. The server generates the new `run_id`
+and records it on the `WorkflowExecutionContinuedAsNew` event.
+
+**Rejected.** A worker-supplied `newRunId`. Workflow code is replayed, and a command
+that must contain a fresh UUID forces the SDK to mint one through a marker to stay
+deterministic (invariant 1) — machinery that buys nothing, because the worker never
+needs the id before the server has committed. It also lets a buggy or malicious worker
+collide with an existing run id.
+
+**Consequence.** The id exists only after the append commits, and is read back from
+history like any other recorded fact. The command stays a pure function of workflow
+state, which keeps command validation against history (invariant 5) simple.

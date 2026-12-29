@@ -1,0 +1,21 @@
+# Local dependencies. Phase 0 needs Postgres only; Kafka arrives with Phase 3.
+# The image tag must match PostgresContainerConfig.IMAGE in dwe-server's tests.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: dwe
+      POSTGRES_USER: dwe
+      POSTGRES_PASSWORD: dwe   # local development only
+    ports:
+      - "5432:5432"
+    volumes:
+      - dwe-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dwe -d dwe"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  dwe-pgdata:

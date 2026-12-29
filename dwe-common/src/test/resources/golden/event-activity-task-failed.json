@@ -1,0 +1,11 @@
+{
+  "type": "ActivityTaskFailed",
+  "eventId": 15,
+  "eventTime": "2026-01-02T03:04:05.123Z",
+  "scheduledEventId": 12,
+  "failure": {
+    "type": "java.lang.IllegalStateException",
+    "message": "card declined",
+    "stackTrace": "at dev.dwe.Charge.run(Charge.java:42)"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "type": "MarkerRecorded",
+  "eventId": 24,
+  "eventTime": "2026-01-02T03:04:05.123Z",
+  "markerName": "Version",
+  "details": { "changeId": "split-payment", "version": 2 }
+}

@@ -33,12 +33,12 @@ Rules:
 ## Phase checklist
 
 ### Phase 0 — Skeleton and schema
-- [ ] Gradle multi-module skeleton
-- [ ] Spring Boot server + health endpoint
-- [ ] Flyway V1 with all tables and indexes
-- [ ] Testcontainers Postgres in the test source set
-- [ ] Sealed `Event` / `Command` hierarchies + serialization round-trip tests
-- [ ] docker-compose for Postgres
+- [x] Gradle multi-module skeleton
+- [x] Spring Boot server + health endpoint
+- [x] Flyway V1 with all tables and indexes
+- [x] Testcontainers Postgres in the test source set
+- [x] Sealed `Event` / `Command` hierarchies + serialization round-trip tests
+- [x] docker-compose for Postgres
 
 ### Phase 1 — Single-shard core loop
 - [ ] `StartWorkflow` with atomic first append
@@ -100,6 +100,49 @@ Rules:
 ---
 
 ## Log
+
+## 2026-12-29 — Phase 0: skeleton and schema
+
+Built:
+- Gradle 8.14.3 multi-module build (`dwe-common`, `dwe-server`, `dwe-sdk`, `dwe-examples`), wrapper pinned
+  with the distribution checksum. Java 21 toolchain; Spring Boot 3.5.16 used as a BOM.
+- `dwe-server`: Spring Boot app, actuator `/actuator/health`, Flyway V1 with all six tables and the
+  three non-PK indexes from `02-data-model.md`, including both partial unique indexes.
+- `dwe-common`: sealed `Event` (24 records) and `Command` (8 records), Jackson with explicit type
+  names, `EventType` with an explicit SMALLINT code per event, payloads as `JsonNode`.
+- `docker-compose.yml` for Postgres 16. Testcontainers Postgres in the server test source set.
+- Tests, all written first and watched fail for the right reason: schema read back from
+  `information_schema` and `pg_indexes` (not from the migration file); the partial indexes exercised by
+  real inserts; Jackson round trips for every event and command; pinned event codes and JSON names;
+  golden JSON fixtures for 6 events and 2 commands.
+- Doc changes made this session: ADR-012 (server assigns the next run id on ContinueAsNew);
+  `ContinueAsNewWorkflowExecution(input)` in `02-data-model.md`; `CLAUDE.md` §8 corrected so the
+  happy path is Phase 1. First `graphify update .` run (440 nodes, 24 communities).
+
+Measured:
+- `./gradlew clean test`: 83 tests, 0 failures, 0 skipped (67 in dwe-common, 16 in dwe-server).
+- Mutation checks on the schema tests: adding a foreign key, removing `WHERE state = 0`, and removing
+  `WHERE start_request_id IS NOT NULL` each make the intended tests fail.
+- Compose Postgres + `bootRun`: `/actuator/health` returned `{"status":"UP"}`; the live database had
+  every table and index.
+
+Broken / in flight:
+- Nothing is committed yet.
+- Event field shapes are not documented in `02-data-model.md`, which lists event names only. The
+  records in `Event.java` are the only source. Stable event codes and explicit JSON type names have no
+  ADR yet.
+- `RetryPolicy.maximumAttempts` has no defined "unlimited" value. Decide in Phase 2, with the retry code.
+- Jackson is strict about unknown properties, so adding a field to a stored event type will break old
+  readers. Revisit with the replay-compatibility fixtures in Phase 4.
+- A bare `List<Event>` serializes without `type` ids (erased element type); use `writerFor`. Noted
+  in `DweJson`. Events are stored one per row, so this does not affect history.
+- `ux_exec_request`'s `WHERE ... IS NOT NULL` does not change behaviour in Postgres (NULLs are
+  already distinct in unique indexes); only the catalog test pins it.
+- No rows are inserted into `shards`. Who creates them is a Phase 3 question.
+- Server tests print a JDK "Sharing is only supported for boot loader classes" warning (test-JVM agent).
+
+Next:
+- Phase 1, starting from its exit criteria as failing tests. Do not start before reviewing this.
 
 ## 2026-12-29 — Project defined
 

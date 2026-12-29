@@ -1,0 +1,16 @@
+{
+  "type": "ScheduleActivityTask",
+  "activityType": "charge",
+  "input": { "orderId": "order-123", "amountCents": 4999 },
+  "retryPolicy": {
+    "initialInterval": "PT1S",
+    "backoffCoefficient": 2.0,
+    "maximumInterval": "PT30S",
+    "maximumAttempts": 5
+  },
+  "timeouts": {
+    "scheduleToStart": "PT10S",
+    "startToClose": "PT1M"
+  },
+  "taskQueue": "payments"
+}

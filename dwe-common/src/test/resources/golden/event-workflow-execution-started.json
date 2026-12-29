@@ -1,0 +1,9 @@
+{
+  "type": "WorkflowExecutionStarted",
+  "eventId": 1,
+  "eventTime": "2026-01-02T03:04:05.123Z",
+  "workflowType": "placeOrder",
+  "taskQueue": "orders",
+  "input": { "orderId": "order-123", "amountCents": 4999 },
+  "runTimeout": "PT1H"
+}

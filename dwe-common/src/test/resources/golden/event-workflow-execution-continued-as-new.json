@@ -1,0 +1,7 @@
+{
+  "type": "WorkflowExecutionContinuedAsNew",
+  "eventId": 6,
+  "eventTime": "2026-01-02T03:04:05.123Z",
+  "newRunId": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+  "input": { "orderId": "order-123", "amountCents": 4999 }
+}

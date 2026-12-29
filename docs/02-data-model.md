@@ -176,8 +176,12 @@ CancelTimer(timerId)
 RecordMarker(markerName, details)
 CompleteWorkflowExecution(result)
 FailWorkflowExecution(failure)
-ContinueAsNewWorkflowExecution(input, newRunId)
+ContinueAsNewWorkflowExecution(input)
 ```
+
+The worker does not choose the next run's id. `ContinueAsNewWorkflowExecution` carries
+only the input; the server assigns the new `run_id` and records it on the
+`WorkflowExecutionContinuedAsNew` event (see ADR-012).
 
 ---
 

@@ -1,0 +1,284 @@
+{
+  ".claude/settings.json": {
+    "mtime": 1798529470.4393084,
+    "seen": 1798534306.6072261,
+    "ast_hash": "e1ca9b55d09682345cc411c2f98d1c5d",
+    "semantic_hash": ""
+  },
+  "build.gradle.kts": {
+    "mtime": 1798532209.7071414,
+    "seen": 1798534306.60723,
+    "ast_hash": "7543de91a5d15dec22b8ab1a76c3cc9f",
+    "semantic_hash": ""
+  },
+  "docker-compose.yml": {
+    "mtime": 1798532376.9216578,
+    "seen": 1798534306.607231,
+    "ast_hash": "ab00004a5b205717d72628f911a5ca63",
+    "semantic_hash": ""
+  },
+  "dwe-common/build.gradle.kts": {
+    "mtime": 1798532209.7085328,
+    "seen": 1798534306.607232,
+    "ast_hash": "550a9d7c155ae352981cf53da65633c1",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/ActivityTimeouts.java": {
+    "mtime": 1798534136.0945675,
+    "seen": 1798534306.607233,
+    "ast_hash": "27615e10b17570c1a4c05f926e3288ab",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/Failure.java": {
+    "mtime": 1798534136.090938,
+    "seen": 1798534306.607233,
+    "ast_hash": "4307dfdc12de2e7fa3e86531a72aaa65",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/Payloads.java": {
+    "mtime": 1798534136.0889182,
+    "seen": 1798534306.607234,
+    "ast_hash": "f49c6de72e84ef0877c2fe9a52fa2285",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/RetryPolicy.java": {
+    "mtime": 1798534136.0927794,
+    "seen": 1798534306.607234,
+    "ast_hash": "157022c9180874acc32d665a90401a21",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/TimeoutType.java": {
+    "mtime": 1798534136.0963652,
+    "seen": 1798534306.607235,
+    "ast_hash": "81469f23833bc0084aa75a3b97ce3b9a",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/command/Command.java": {
+    "mtime": 1798534136.1370106,
+    "seen": 1798534306.607235,
+    "ast_hash": "b0b92330741c2d24afd78e64d47bf117",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/event/Event.java": {
+    "mtime": 1798534136.1198192,
+    "seen": 1798534306.6072361,
+    "ast_hash": "b8dee2b230e221171e04217f0771da09",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/event/EventType.java": {
+    "mtime": 1798534136.1292436,
+    "seen": 1798534306.6072361,
+    "ast_hash": "7e448b6f48e8a246a90a5e71e2ffbbb2",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/main/java/dev/dwe/common/json/DweJson.java": {
+    "mtime": 1798534193.9632225,
+    "seen": 1798534306.607237,
+    "ast_hash": "79b180f704ac557336de5264fc2872b4",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/java/dev/dwe/common/CommandJsonTest.java": {
+    "mtime": 1798534161.9474747,
+    "seen": 1798534306.607237,
+    "ast_hash": "70a17f62d342260a860652be4c0c1bc3",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/java/dev/dwe/common/EventJsonTest.java": {
+    "mtime": 1798534161.9473126,
+    "seen": 1798534306.6072378,
+    "ast_hash": "f347478390a0d48fadc8fd9df556e272",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/java/dev/dwe/common/EventTypeCodesTest.java": {
+    "mtime": 1798532256.704458,
+    "seen": 1798534306.6072378,
+    "ast_hash": "77c4630f16f393681780890ef143a022",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/java/dev/dwe/common/GoldenJsonTest.java": {
+    "mtime": 1798532256.7379541,
+    "seen": 1798534306.607239,
+    "ast_hash": "f12c91cc58688eeedadb8937601a68f1",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/java/dev/dwe/common/Samples.java": {
+    "mtime": 1798532233.187915,
+    "seen": 1798534306.607239,
+    "ast_hash": "a15fb6479839c5a7435365f18319f81b",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/command-continue-as-new-workflow-execution.json": {
+    "mtime": 1798532267.9648151,
+    "seen": 1798534306.60724,
+    "ast_hash": "f24afa8da144bbb8c43c2400bb57efd8",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/command-schedule-activity-task.json": {
+    "mtime": 1798532267.9633129,
+    "seen": 1798534306.60724,
+    "ast_hash": "e944e39abe73da2f456a09e616636204",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/event-activity-task-failed.json": {
+    "mtime": 1798532267.9583788,
+    "seen": 1798534306.607241,
+    "ast_hash": "7ecb813eda33320f7d0a80291be98e0d",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/event-activity-task-scheduled.json": {
+    "mtime": 1798532267.9561613,
+    "seen": 1798534306.607241,
+    "ast_hash": "51a5179dc8214ecef27c3c4705501578",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/event-marker-recorded.json": {
+    "mtime": 1798532267.9618359,
+    "seen": 1798534306.6072419,
+    "ast_hash": "558e34256cfefa62af8850339f3e8218",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/event-timer-started.json": {
+    "mtime": 1798532267.9602826,
+    "seen": 1798534306.6072419,
+    "ast_hash": "48ae4a30f70a2a5b5b472723050f2829",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/event-workflow-execution-continued-as-new.json": {
+    "mtime": 1798532267.9544148,
+    "seen": 1798534306.607243,
+    "ast_hash": "1308fbbf7c53a5995e9edd21700f9d4b",
+    "semantic_hash": ""
+  },
+  "dwe-common/src/test/resources/golden/event-workflow-execution-started.json": {
+    "mtime": 1798532267.9527075,
+    "seen": 1798534306.607243,
+    "ast_hash": "8a229965c927111c6184a2b0e84c2cda",
+    "semantic_hash": ""
+  },
+  "dwe-examples/build.gradle.kts": {
+    "mtime": 1798532209.711555,
+    "seen": 1798534306.607244,
+    "ast_hash": "0ce6598723c9c3fb05dbc1d2cd483f46",
+    "semantic_hash": ""
+  },
+  "dwe-sdk/build.gradle.kts": {
+    "mtime": 1798532209.710123,
+    "seen": 1798534306.607244,
+    "ast_hash": "d271db361918c432481558ceafaa99de",
+    "semantic_hash": ""
+  },
+  "dwe-server/build.gradle.kts": {
+    "mtime": 1798532209.7130363,
+    "seen": 1798534306.607245,
+    "ast_hash": "99cd6510bb7e5417190bf5a5ef7a948f",
+    "semantic_hash": ""
+  },
+  "dwe-server/src/main/java/dev/dwe/server/DweServerApplication.java": {
+    "mtime": 1798534211.7215548,
+    "seen": 1798534306.607245,
+    "ast_hash": "4ec8ef958a3da42455d595609f2e750a",
+    "semantic_hash": ""
+  },
+  "dwe-server/src/main/resources/application.yml": {
+    "mtime": 1798534211.7241452,
+    "seen": 1798534306.6072462,
+    "ast_hash": "107604b03527ce31c3d3ffb80d64ddf1",
+    "semantic_hash": ""
+  },
+  "dwe-server/src/main/resources/db/migration/V1__initial_schema.sql": {
+    "mtime": 1798534247.9068153,
+    "seen": 1798534306.6072462,
+    "ast_hash": "d689fb7bb92f5f8626cb674cc826aad6",
+    "semantic_hash": ""
+  },
+  "dwe-server/src/test/java/dev/dwe/server/HealthEndpointTest.java": {
+    "mtime": 1798532366.370542,
+    "seen": 1798534306.6072462,
+    "ast_hash": "672baebcfc6e209206dba06e6e255ea9",
+    "semantic_hash": ""
+  },
+  "dwe-server/src/test/java/dev/dwe/server/PostgresContainerConfig.java": {
+    "mtime": 1798532366.3508546,
+    "seen": 1798534306.607247,
+    "ast_hash": "02b0b66302305a8196b15cc9dab9564e",
+    "semantic_hash": ""
+  },
+  "dwe-server/src/test/java/dev/dwe/server/SchemaMigrationTest.java": {
+    "mtime": 1798534071.1687376,
+    "seen": 1798534306.607247,
+    "ast_hash": "158f4443d1ca53786805388a1363a270",
+    "semantic_hash": ""
+  },
+  "gradlew": {
+    "mtime": 1798533683.2070136,
+    "seen": 1798534306.6072478,
+    "ast_hash": "794669d78aef1dd5c7d889ef618b311a",
+    "semantic_hash": ""
+  },
+  "settings.gradle.kts": {
+    "mtime": 1798532209.7041652,
+    "seen": 1798534306.6072478,
+    "ast_hash": "cf6cddbaec3d4dcbc7f205d2d39d4c1a",
+    "semantic_hash": ""
+  },
+  "CLAUDE.md": {
+    "mtime": 1798532394.1226392,
+    "seen": 1798534306.6072488,
+    "ast_hash": "08a796629735aef68a158336801381a2",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1798531241.3303754,
+    "seen": 1798534306.6072488,
+    "ast_hash": "25fb4a18206b29d4ff4d209804910dba",
+    "semantic_hash": ""
+  },
+  "docs/01-architecture.md": {
+    "mtime": 1798529584.0,
+    "seen": 1798534306.60725,
+    "ast_hash": "3d053823835b77b0e0228a28e5007a07",
+    "semantic_hash": ""
+  },
+  "docs/02-data-model.md": {
+    "mtime": 1798532394.1747432,
+    "seen": 1798534306.60725,
+    "ast_hash": "77b0c4d97f83d8e74995126c2f6f4df1",
+    "semantic_hash": ""
+  },
+  "docs/03-failure-modes.md": {
+    "mtime": 1798529673.0,
+    "seen": 1798534306.607251,
+    "ast_hash": "0dd9d695b20240ad66c53b86985d933d",
+    "semantic_hash": ""
+  },
+  "docs/04-phases.md": {
+    "mtime": 1798529712.0,
+    "seen": 1798534306.607251,
+    "ast_hash": "c97e848d493e7c3a2b85f6554015bebe",
+    "semantic_hash": ""
+  },
+  "docs/05-testing.md": {
+    "mtime": 1798529753.0,
+    "seen": 1798534306.607252,
+    "ast_hash": "e00b3ec17f5dd96c2b6e5309b14ce49a",
+    "semantic_hash": ""
+  },
+  "docs/06-decisions.md": {
+    "mtime": 1798532400.5126143,
+    "seen": 1798534306.607252,
+    "ast_hash": "f192ea5c8495d4ae9fcd13cdadc3f1ba",
+    "semantic_hash": ""
+  },
+  "docs/07-progress.md": {
+    "mtime": 1798529851.0,
+    "seen": 1798534306.607253,
+    "ast_hash": "0339d53952cd775cab7c07b1ff0e6a86",
+    "semantic_hash": ""
+  },
+  "docs/08-interview-notes.md": {
+    "mtime": 1798529851.0,
+    "seen": 1798534306.607253,
+    "ast_hash": "282350bb2f5ffc5582e8fb7f34c4e7c5",
+    "semantic_hash": ""
+  }
+}

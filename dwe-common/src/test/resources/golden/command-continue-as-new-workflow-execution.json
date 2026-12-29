@@ -1,0 +1,4 @@
+{
+  "type": "ContinueAsNewWorkflowExecution",
+  "input": { "orderId": "order-123", "amountCents": 4999 }
+}

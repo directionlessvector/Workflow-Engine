@@ -205,8 +205,11 @@ Verify with `graphify importers` rather than by reading import blocks.
 
 ## 8. Current focus
 
-Phase 0 — project skeleton, Flyway schema, and the single-shard happy path.
-Nothing else starts until a workflow with two activities completes end-to-end
-after a worker kill.
+Phase 0 — project skeleton and schema only: Gradle modules, Spring Boot health
+endpoint, Flyway V1, Testcontainers Postgres, sealed `Event`/`Command` types.
+No history write path, no replay, no matching.
+
+The single-shard happy path is Phase 1. Nothing past Phase 1 starts until a workflow
+with two activities completes end-to-end after a worker kill.
 
 Graph not built yet; build it once `dwe-common` has the sealed event hierarchy.

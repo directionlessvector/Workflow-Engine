@@ -1,0 +1,16 @@
+spring:
+  application:
+    name: dwe-server
+  datasource:
+    # Defaults match docker-compose.yml. Override with the environment for anything else.
+    url: ${DWE_DB_URL:jdbc:postgresql://localhost:5432/dwe}
+    username: ${DWE_DB_USER:dwe}
+    password: ${DWE_DB_PASSWORD:dwe}
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
