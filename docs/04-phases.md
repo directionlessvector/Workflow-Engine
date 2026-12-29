@@ -60,7 +60,11 @@ proves the idea.
 1. `placeOrder` runs to `WorkflowExecutionCompleted` and history matches the expected
    event sequence exactly.
 2. Kill the worker between `charge` and `reserve`, restart it, and the workflow
-   completes with `charge` executed exactly once (assert on a counting mock).
+   completes with `charge` executed exactly once (assert on a counting mock). Built as
+   `WorkerKillTest`: real processes, `SIGKILL`, a downstream counter in the test process. With
+   no timeouts until Phase 2, the kill must land when nothing is in flight: worker A runs with
+   `--max-workflow-tasks=1`, and the test waits out the server's poll timeout so A's abandoned
+   long poll cannot take a task.
 3. The fence is a lock, not a read: with two real connections, a lease acquisition
    blocks while a history write is open (first test below).
 4. Concurrent writes to one shard commit in `task_id` order (second test below).

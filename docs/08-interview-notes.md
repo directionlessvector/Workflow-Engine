@@ -15,7 +15,7 @@ How to talk about this. The project is only worth what you can explain in the ro
 
 | Claim | Proven by | Evidence |
 |---|---|---|
-| A worker killed mid-workflow resumes and the activity ran once | Phase 1, exit 2 | TBD |
+| A worker killed mid-workflow resumes and the activity ran once | Phase 1, exit 2 | **Proven 2026-12-29, for a kill between activities** by `WorkerKillTest`: SIGKILL of the worker after `charge` completed, a second worker finishes the run, and the downstream (in the test process) saw `charge` once. The kill lands with nothing in flight: a kill mid-activity or mid-workflow-task needs Phase 2's timeouts and is not covered. See `07-progress.md` |
 | The fence is a lock: acquire blocks while a history write is open | Phase 1, exit 3 | **Proven 2026-12-29** by `ShardFencingTest`: with a start open at commit, B's acquire is seen waiting on a `Lock` in `pg_stat_activity` and returns only after A commits; the same scenario fails against the single-`UPDATE` join and the autocommit fence. See `07-progress.md` |
 | Non-determinism is detected and history stays valid | Phase 2, exit 1 | TBD |
 | Activity failures exhaust retries, then fail the run | Phase 2, exit 2 | TBD |
@@ -36,12 +36,13 @@ How to talk about this. The project is only worth what you can explain in the ro
 > when a server dies halfway through. You end up charged but not shipped. Teams patch
 > it with status columns and cron sweepers, and it stays buggy.
 >
-> I built a durable execution engine that solves it generically. **[TARGET · Phase 1]**
+> I built a durable execution engine that solves it generically. **[TARGET · Phase 2: so far one demo workflow with sequential activities runs end to end; "generically" waits for determinism checks, retries and timeouts]**
 > Workflow code is written as ordinary sequential Java, but the engine records every
 > step to an append-only history. After a crash, a different worker replays that
 > history: each completed step returns its stored result instead of running again, so
 > execution fast-forwards to exactly where it died and continues. To the user's code,
-> the crash never happened. **[TARGET · Phase 1, exit 2]**
+> the crash never happened. (Proven in Phase 1 for a worker killed between two activities: a
+> second worker finishes the run and the first activity ran once. A kill mid-activity is Phase 2.)
 >
 > The interesting problems were the ones replay creates. Workflow code has to be
 > deterministic, so I built runtime divergence detection. **[TARGET · Phase 2, exit 1]**

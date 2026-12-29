@@ -46,14 +46,14 @@ Rules:
 - [x] In-process per-shard write lock from `task_id` allocation through commit
 - [x] **Exit: concurrent writes to one shard commit in `task_id` order (written first, seen red without the lock)**
 - [x] In-process matching with long-poll; rebuilt from the outbox at startup (ADR-016)
-- [ ] Deterministic single-threaded executor
-- [ ] Replay engine resolving completed activities from history
+- [x] Deterministic single-threaded executor (`DeterministicExecutor`: a coroutine on its own thread, strict handoff)
+- [x] Replay engine resolving completed activities from history (`WorkflowReplayer`)
 - [ ] Command validation against history (structural checks done: `CommandApplier`; mismatch detection is Phase 2)
-- [ ] Activity worker: poll, execute, report
+- [x] Activity worker: poll, execute, report (a failing activity sends nothing: Phase 2)
 - [x] History write: shard `FOR SHARE` fence, compare-and-set on `next_event_id`, append, one transaction
 - [x] **Exit: two-connection test, lease acquisition blocks while a history write is open (written first, seen red against the join and autocommit variants)**
-- [ ] `placeOrder` demo workflow
-- [ ] **Exit: worker killed between activities, workflow still completes, `charge` ran once**
+- [x] `placeOrder` demo workflow
+- [x] **Exit: worker killed between activities, workflow still completes, `charge` ran once** (kill lands with nothing in flight; mid-activity and mid-workflow-task kills need Phase 2 timeouts)
 
 ### Phase 2 — Determinism and idempotency
 - [ ] `Workflow.now/randomUUID/newRandom/sleep`
@@ -109,6 +109,42 @@ Rules:
 ---
 
 ## Log
+
+## 2026-12-29 — Phase 1, checkpoint 3: SDK, placeOrder, and the two end-to-end exits
+
+Built (tests first, each watched red; SDK 27 + 7 tests, examples 2):
+- `dwe-sdk`: `DeterministicExecutor` (coroutine, strict handoff, `destroy` unwinds with an `Error`),
+  `WorkflowContext` (history-derived replay state), `ActivityStubFactory` (proxy: answer from
+  history or record the intent and block), `WorkflowDefinition`, `WorkflowReplayer`, `DweClient`
+  (JDK `HttpClient`, ADR-017), `Worker` with a workflow poller and an activity poller.
+- `dwe-examples`: `OrderWorkflow` (`charge` then `reserve`), activities calling a downstream over
+  HTTP, `WorkerMain`.
+- **Exit 1 passes:** `PlaceOrderEndToEndTest` runs the server bootJar and a worker as real processes
+  against a Testcontainers Postgres; the history is exactly the 17 events in `01-architecture.md`.
+- **Exit 2 passes:** `WorkerKillTest`. Worker A is started with `--max-workflow-tasks=1`; once
+  `charge` has completed and the second workflow task is queued, A is `SIGKILL`ed, the test waits
+  out the server's (shortened, 2 s) long-poll timeout so A's abandoned poll cannot take a task,
+  checks the run has not moved, starts worker B, and B completes the run. `charge` and `reserve`
+  were each seen once by the downstream, which runs in the test process so its counts survive the kill.
+- Stable over five consecutive runs of the end-to-end tests; SDK tests five runs.
+
+Where the worker-kill switch lives: `WorkerOptions.maxWorkflowTasks` in `dwe-sdk`
+(`dev.dwe.sdk.worker`), set from `--max-workflow-tasks=N` in `dwe-examples` `WorkerMain`. It stops
+only the workflow poller; the activity poller keeps going. It is a drain-style SDK option, not a
+test hook, and `WorkerLoopTest` pins it.
+
+Checks on the tests (mutations, each reverted): replaying `charge` again, matching the wrong
+history entry, not advancing the call ordinal, and ignoring `maxWorkflowTasks` each turn specific
+tests red; ignoring the switch makes `WorkerKillTest` fail (the worker runs on past the kill window).
+Bug caught by a test on the way: `convertValue`'s generic return was inferred as `Object[]` by a
+varargs reflection call; fixed by typing the argument as `Object`.
+
+What this does NOT prove (stays in Phase 2+):
+- A kill mid-activity or between receiving a workflow task and answering it. Those strand the task
+  (no timeouts), as logged in the checkpoint 2 entry.
+- Activities have no idempotency key: a retried `charge` would charge twice.
+- Divergence detection: a command that disagrees with history is not detected, only matched by order.
+- A workflow that throws, or an unknown workflow type, leaves its task unanswered.
 
 ## 2026-12-29 — Phase 1: liveness fix, in-process lock before the fence
 

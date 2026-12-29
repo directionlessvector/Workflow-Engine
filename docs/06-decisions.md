@@ -413,3 +413,43 @@ polls it would lose the task: the row is gone or never re-read, and the run wait
 - Duplicate delivery is impossible within one process because loading happens before any
   poll is served; across owners the fence makes the old owner's writes fail.
 
+---
+
+## ADR-017 — SDK/server transport: HTTP/JSON long poll on the JDK HttpClient
+
+**Status.** Accepted (Phase 1).
+
+**Context.** The SDK and the server meet only over the types in `dwe-common` (CLAUDE.md §4).
+Phase 1 needs a transport for start, long-poll for workflow and activity tasks, and the two
+responses. The rule is no new dependency beyond Spring Boot, Flyway, Postgres, Jackson, JUnit
+and Testcontainers without an ADR line saying what it replaced.
+
+**Decision.** Plain HTTP with JSON bodies, serialized by the shared `DweJson` mapper.
+The server exposes `/api/...` endpoints through Spring MVC (already present); the SDK calls
+them with `java.net.http.HttpClient` (JDK). Polls are long polls: the server holds the request
+up to `dwe.matching.poll-timeout` (default 30 s) and answers 204 when nothing arrived. The SDK's
+request timeout must exceed that. **No dependency is added.**
+
+**Rejected.**
+- *gRPC.* A new dependency family plus code generation, for a wire format that would duplicate
+  the records already in `dwe-common`.
+- *Spring `RestClient` in the SDK.* It would pull Spring into the SDK and blur the module
+  boundary the SDK exists to keep.
+- *Kafka as the worker transport.* Kafka is for task transfer inside the server (ADR-002), and
+  a worker poll needs request/response.
+- *WebSocket or SSE.* Long poll gives the same behaviour for one request in flight per poller
+  without connection-state handling.
+
+**Consequence.**
+- One server thread is held per waiting poller. Fine for Phase 1; the Phase 5 backpressure work
+  revisits it.
+- A client that dies leaves its poll waiting on the server until the poll timeout. A task handed
+  to that dead poll, after its Started event has committed, has no row left to recover it. The
+  worker-kill test waits the (shortened) timeout out before starting the new worker; Phase 2's
+  timeouts are the real fix.
+- Error bodies are `ErrorResponse(code, message)` with stable codes (`ALREADY_RUNNING`,
+  `REQUEST_ID_CONFLICT`, `STALE_TASK`, `INVALID_COMMAND`, `SHARD_LOST`).
+- The end-to-end tests launch the server's bootJar and workers as OS processes, so a worker can
+  be `SIGKILL`ed; the build makes `dwe-examples` tests depend on `:dwe-server:bootJar`, but no
+  server code is on the examples' classpath.
+

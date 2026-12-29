@@ -1,4 +1,23 @@
 // Demo workflows (order fulfilment). Phase 1+. Uses the SDK only, never server internals.
+// The end-to-end tests do not link the server: they launch its bootJar and the worker as real
+// operating-system processes, so a worker can be killed with SIGKILL and the module boundary holds.
 dependencies {
     implementation(project(":dwe-sdk"))
+
+    testImplementation("org.testcontainers:junit-jupiter")
+    testImplementation("org.testcontainers:postgresql")
+    testRuntimeOnly("org.postgresql:postgresql")
+}
+
+tasks.test {
+    dependsOn(":dwe-server:bootJar")
+    val serverLibs = project(":dwe-server").layout.buildDirectory.dir("libs")
+    val workerClasspath = sourceSets["main"].runtimeClasspath
+    doFirst {
+        systemProperty("dwe.server.libs", serverLibs.get().asFile.path)
+        systemProperty("dwe.worker.classpath", workerClasspath.asPath)
+    }
+    testLogging {
+        showStandardStreams = false
+    }
 }

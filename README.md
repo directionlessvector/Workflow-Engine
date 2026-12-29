@@ -5,10 +5,12 @@ A from-scratch durable execution engine in Java — a minimal, honest Temporal.
 It is being built to run multi-step business processes so they finish correctly even
 when servers crash, restart, or time out halfway through.
 
-> **Status (2026-12-29).** Phase 0 is built and tested: the Gradle skeleton, a Spring Boot
-> health endpoint, the Postgres schema, and the event and command types. Replay, matching,
-> fencing, idempotency keys, the chaos suite and every number on this page are **design
-> targets** until their phase passes. "The core idea" and "Architecture at a glance" below
+> **Status (2026-12-29).** Phases 0 and 1 are built and tested. A two-activity workflow
+> (`placeOrder`) runs end to end against a real Postgres, with the history written through
+> a fenced, conditional write path, and a worker killed between its two activities is
+> replaced and the first activity runs once. Activity retries, timeouts, timers,
+> non-determinism detection, idempotency keys, shard failover, the chaos suite and every
+> number on this page are **design targets** until their phase passes. "The core idea" and "Architecture at a glance" below
 > describe that design, not shipped behaviour. See [Status](#status).
 
 **Stack:** Java 21 · Spring Boot 3 · PostgreSQL (built) · Kafka (planned, Phase 3, on the
@@ -98,7 +100,7 @@ the tests in Phases 1 to 4.
 | Phase | Name | State |
 |---|---|---|
 | 0 | Skeleton + schema | done (2026-12-29) |
-| 1 | Single-shard core loop | not started |
+| 1 | Single-shard core loop | done (2026-12-29); gaps in docs/07-progress.md |
 | 2 | Determinism + idempotency | not started |
 | 3 | Sharding, leases, fencing | not started |
 | 4 | Chaos + deterministic simulation | not started |
@@ -145,7 +147,7 @@ dwe-common/     event + command types, serialization
 dwe-server/     frontend, history, matching, timer + transfer processors
 dwe-sdk/        worker, deterministic executor, Workflow/Activity APIs
 dwe-sim/        deterministic simulation harness (planned, Phase 4; not created yet)
-dwe-examples/   order-fulfilment demo workflows (empty until Phase 1)
+dwe-examples/   order-fulfilment demo workflow, worker main, end-to-end tests
 dwe-loadtest/   k6 / Gatling scripts (planned, Phase 6; not created yet)
 infra/          Terraform (planned, Phase 6; not created yet)
 graphify-out/   knowledge graph (generated; rebuilt whole, large diffs expected)
@@ -162,18 +164,18 @@ in `docs/superpowers/plans/` and the durable outcome of each plan is logged in
 
 ## Running locally
 
-Works today (Phase 0):
+Works today (Phases 0 and 1):
 
 ```bash
 docker compose up -d postgres             # Postgres 16; Kafka arrives with Phase 3
 ./gradlew :dwe-server:bootRun             # server on :8080, GET /actuator/health
-./gradlew test                            # needs Docker for the Testcontainers tests
+./gradlew test                            # needs Docker; includes the end-to-end and worker-kill tests
+./gradlew :dwe-examples:test --tests '*WorkerKillTest'   # the exit criterion with real processes
 ```
 
 Planned, does not exist yet:
 
 ```bash
-./gradlew :dwe-examples:bootRun           # Phase 1: worker polling the default task queue
 ./gradlew :dwe-sim:run --args="--seed 42 --workflows 10000 --kill-rate 0.05"   # Phase 4
 ```
 

@@ -205,11 +205,12 @@ Verify with `graphify importers` rather than by reading import blocks.
 
 ## 8. Current focus
 
-Phase 0 — project skeleton and schema only: Gradle modules, Spring Boot health
-endpoint, Flyway V1, Testcontainers Postgres, sealed `Event`/`Command` types.
-No history write path, no replay, no matching.
+Phases 0 and 1 are built. Phase 1's four exit criteria pass: `placeOrder` completes with the
+exact 17-event history, a worker killed between `charge` and `reserve` is replaced and `charge`
+runs once, a lease acquire blocks while a history write is open, and writes commit in `task_id`
+order. Next is Phase 2 (determinism detection and idempotency keys), starting from its exit
+criteria as failing tests. Nothing in Phase 2 has started.
 
-The single-shard happy path is Phase 1. Nothing past Phase 1 starts until a workflow
-with two activities completes end-to-end after a worker kill.
-
-Graph not built yet; build it once `dwe-common` has the sealed event hierarchy.
+The Phase 1 gaps are listed in `docs/07-progress.md`, most importantly: no timeouts or retries,
+so a task is stranded if its worker dies after taking it; no idempotency key; no divergence
+detection. The graph exists (`graphify-out/`); run `graphify update .` after code changes.

@@ -44,9 +44,21 @@
   "42": ".apply",
   "43": "06 — Decision records",
   "44": "PartialIndexesEnforceTheirRules",
-  "45": "2026-12-29 — Phase 1, checkpoint 2: write path, matching, server loop over HTTP",
+  "45": "WorkflowReplayerTest",
   "46": "ApiJsonTest",
   "47": "2. Components",
   "48": "TaskIdAllocator",
-  "49": "TimeoutType"
+  "49": "WorkerLoopTest",
+  "50": "E2eHarness",
+  "51": "DweClient",
+  "52": "WorkerMain.java",
+  "53": "FakeServer.java",
+  "54": "WorkerKillTest",
+  "55": "CompleteWorkflowExecution",
+  "56": "InventoryActivitiesImpl",
+  "57": "E2eHarness.java",
+  "58": "MarkerRecorded",
+  "59": "DweApiException",
+  "60": "DestroyedError",
+  "61": "WorkflowCodeException"
 }
