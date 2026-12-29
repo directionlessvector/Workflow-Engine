@@ -1,0 +1,100 @@
+package dev.dwe.server.shard;
+
+import dev.dwe.server.DatabaseException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.Optional;
+import javax.sql.DataSource;
+
+/** Acquire and renew, as two statements (ADR-013): renew must never change {@code range_id}. */
+public final class ShardLeaseRepository {
+
+    private static final String LOCK_NOT_AVAILABLE = "55P03";
+
+    private static final String ACQUIRE = """
+            UPDATE shards
+               SET range_id         = range_id + 1,
+                   owner_id         = ?,
+                   lease_expires_at = now() + make_interval(secs => ?)
+             WHERE shard_id = ?
+               AND (lease_expires_at < now() OR (owner_id = ? AND range_id = ?))
+            RETURNING range_id""";
+
+    private static final String RENEW = """
+            UPDATE shards
+               SET lease_expires_at = now() + make_interval(secs => ?)
+             WHERE shard_id = ? AND owner_id = ? AND range_id = ?""";
+
+    private final DataSource dataSource;
+    private final Duration leaseTtl;
+    private final Duration defaultLockTimeout;
+
+    public ShardLeaseRepository(DataSource dataSource, Duration leaseTtl, Duration defaultLockTimeout) {
+        this.dataSource = dataSource;
+        this.leaseTtl = leaseTtl;
+        this.defaultLockTimeout = defaultLockTimeout;
+    }
+
+    public Optional<ShardLease> acquire(int shardId, String ownerId, Long ownRangeId) {
+        return acquire(shardId, ownerId, ownRangeId, defaultLockTimeout);
+    }
+
+    /**
+     * Takes the shard when its lease has expired, or, with {@code ownRangeId}, when the caller is
+     * the current owner rolling its range over. Empty means someone else holds a live lease.
+     *
+     * @throws LeaseBusyException when an in-flight history write holds the shard's share lock for
+     *     longer than {@code lockTimeout}
+     */
+    public Optional<ShardLease> acquire(int shardId, String ownerId, Long ownRangeId, Duration lockTimeout) {
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try (Statement s = c.createStatement()) {
+                s.execute("SET LOCAL lock_timeout = " + lockTimeout.toMillis());
+            }
+            try (PreparedStatement ps = c.prepareStatement(ACQUIRE)) {
+                ps.setString(1, ownerId);
+                ps.setDouble(2, leaseTtl.toMillis() / 1000.0);
+                ps.setInt(3, shardId);
+                ps.setString(4, ownerId);
+                if (ownRangeId == null) {
+                    ps.setNull(5, java.sql.Types.BIGINT);
+                } else {
+                    ps.setLong(5, ownRangeId);
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    Optional<ShardLease> lease =
+                            rs.next() ? Optional.of(new ShardLease(shardId, rs.getLong(1), ownerId)) : Optional.empty();
+                    c.commit();
+                    return lease;
+                }
+            } catch (SQLException e) {
+                c.rollback();
+                if (LOCK_NOT_AVAILABLE.equals(e.getSQLState())) {
+                    throw new LeaseBusyException(shardId);
+                }
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("shard acquire failed", e);
+        }
+    }
+
+    /** False means another owner has acquired the shard: the caller must stop writing. */
+    public boolean renew(ShardLease lease) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(RENEW)) {
+            ps.setDouble(1, leaseTtl.toMillis() / 1000.0);
+            ps.setInt(2, lease.shardId());
+            ps.setString(3, lease.ownerId());
+            ps.setLong(4, lease.rangeId());
+            return ps.executeUpdate() == 1;
+        } catch (SQLException e) {
+            throw new DatabaseException("shard renew failed", e);
+        }
+    }
+}

@@ -110,6 +110,27 @@ Rules:
 
 ## Log
 
+## 2026-12-29 — Phase 1, checkpoint 1: wire DTOs, shard leases, fenced start
+
+Built (tests first, each watched red):
+- `dwe-common` `api/` wire DTOs with `ApiJsonTest` (type discriminators survive inside DTO lists).
+- `ShardBootstrap`, `ShardLeaseRepository` (acquire, renew, `lock_timeout`), `TaskIdAllocator`,
+  `ShardContext`, and the `idle_in_transaction_session_timeout = 10s` connection setting.
+- `HistoryStore.start`: fence (`FOR SHARE`), INSERT execution row, events 1 and 2, workflow
+  transfer task, one transaction.
+- `ShardFencingTest` (exit criterion 3). Against the first-draft join fence and against the
+  fence run in autocommit mode the scenario fails with "B never waited on a lock"; it passes
+  for the real path. Both negative controls stay in the suite as tests that expect the failure.
+
+Changed:
+- Criterion 3 item 6 now pins `FOR SHARE` with a third connection's `FOR SHARE NOWAIT`. The
+  old form (two starts, different workflow ids) cannot work once the per-shard in-process
+  lock exists, since writers on one shard queue by design.
+
+Not yet true:
+- No in-process shard lock: `start` allocates a `task_id` unserialised until the `TaskIdOrderTest`.
+- Start idempotency, already-running and the appends are written but have no tests of their own yet.
+
 ## 2026-12-29 — Docs: start path, shard lock, timings, phase gaps
 
 Built:

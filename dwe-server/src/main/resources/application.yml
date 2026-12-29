@@ -6,6 +6,10 @@ spring:
     url: ${DWE_DB_URL:jdbc:postgresql://localhost:5432/dwe}
     username: ${DWE_DB_USER:dwe}
     password: ${DWE_DB_PASSWORD:dwe}
+    hikari:
+      # ADR-015: a frozen owner's open transaction is killed well before its 30 s lease expires,
+      # so the shard share lock it holds never delays failover. Per connection, not per database.
+      connection-init-sql: SET idle_in_transaction_session_timeout = '10s'
   flyway:
     enabled: true
 

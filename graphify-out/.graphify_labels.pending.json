@@ -1,6 +1,6 @@
 {
   "0": "Event",
-  "1": "Command",
+  "1": "ShardFencingTest.java",
   "2": "SchemaMigrationTest.java",
   "3": "03 — Failure modes",
   "4": "EventType",
@@ -15,12 +15,23 @@
   "13": "CLAUDE.md — agent context for this repo",
   "14": "V1__initial_schema.sql",
   "15": "DweServerApplication.java",
-  "16": "TimeoutType",
+  "16": "PausableDataSource",
   "17": "gradlew",
   "18": "build.gradle.kts",
   "19": "dwe-common/build.gradle.kts",
   "20": "dwe-examples/build.gradle.kts",
   "21": "dwe-sdk/build.gradle.kts",
   "22": "dwe-server/build.gradle.kts",
-  "23": "settings.gradle.kts"
+  "23": "settings.gradle.kts",
+  "24": "ShardLeaseTest",
+  "25": "07 — Progress log",
+  "26": "dev.dwe.common.event.Event",
+  "27": "04 — Build phases",
+  "28": "05 — Testing strategy",
+  "29": "08 — Interview notes",
+  "30": "README.md",
+  "31": "AlreadyRunningException",
+  "32": "FencedException",
+  "33": "LeaseBusyException",
+  "34": "RangeExhaustedException"
 }

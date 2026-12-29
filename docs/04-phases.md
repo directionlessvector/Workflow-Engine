@@ -79,9 +79,12 @@ the Testcontainers Postgres, with no mocks and two real JDBC connections (autoco
 5. The mirror: a `StartWorkflow` that begins afterwards with `range_id` 1 fails in step
    (a), rolls back, and leaves no row in `workflow_executions`, `history_events` or
    `transfer_tasks`.
-6. The companion: two starts of different workflow ids on the same shard do not block each
-   other. This pins `FOR SHARE` against someone "fixing" a slowdown by switching to
-   `FOR UPDATE`.
+6. The companion: while A's write is open, a third connection can take `FOR SHARE ... NOWAIT`
+   on the shard row without error. `NOWAIT` fails at once if A holds anything stronger than
+   a share lock, so this pins `FOR SHARE` against someone "fixing" a slowdown by switching to
+   `FOR UPDATE`. (An earlier draft used two starts of different workflow ids; with the
+   per-shard in-process lock below, writers on one shard queue by design, so that form could
+   not distinguish the two lock modes.)
 
 Prove the test can fail for the right reason before trusting it: it must be red against
 the first-draft single `UPDATE ... FROM shards` join (B completes immediately) and against
