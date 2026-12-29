@@ -51,6 +51,8 @@ proves the idea.
   Phase 3.
 - One in-process lock per shard, held from `task_id` allocation through commit or rollback,
   so writes to a shard commit in `task_id` order (`02-data-model.md`, Task ids)
+- Transfer rows live until the task's Started event commits, and matching is rebuilt from
+  them at startup (ADR-016). Failing-first test: restart between commit and poll
 - Demo workflow: `placeOrder` with `charge` then `reserve`
 
 **Exit criteria.**

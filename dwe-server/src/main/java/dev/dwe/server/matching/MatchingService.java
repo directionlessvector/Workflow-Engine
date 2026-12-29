@@ -1,0 +1,67 @@
+package dev.dwe.server.matching;
+
+import dev.dwe.server.history.TransferTask;
+import java.time.Duration;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.stereotype.Component;
+
+/**
+ * In-process matching: FIFO queues of transfer tasks, one per (kind, task queue), and long-poll.
+ *
+ * <p>A queue is only a cache of the outbox. The {@code transfer_tasks} row stays in Postgres until
+ * the Started event is appended (ADR-016), so everything here can be rebuilt after a restart with
+ * {@link #reset}. A poller that has timed out is no longer waiting on its queue, so it can never
+ * be handed a task.
+ */
+@Component
+public class MatchingService {
+
+    private record Key(int kind, String taskQueue) {}
+
+    private static final class Queue {
+        final LinkedBlockingQueue<TransferTask> tasks = new LinkedBlockingQueue<>();
+        final AtomicInteger waiting = new AtomicInteger();
+    }
+
+    private final ConcurrentHashMap<Key, Queue> queues = new ConcurrentHashMap<>();
+
+    private Queue queue(int kind, String taskQueue) {
+        return queues.computeIfAbsent(new Key(kind, taskQueue), k -> new Queue());
+    }
+
+    /** Call after the transaction that created the task has committed, never before. */
+    public void push(TransferTask task) {
+        queue(task.kind(), task.taskQueue()).tasks.add(task);
+    }
+
+    /** Waits up to {@code timeout} for a task. Empty means the timeout passed. */
+    public Optional<TransferTask> poll(int kind, String taskQueue, Duration timeout) throws InterruptedException {
+        Queue q = queue(kind, taskQueue);
+        q.waiting.incrementAndGet();
+        try {
+            return Optional.ofNullable(q.tasks.poll(timeout.toNanos(), TimeUnit.NANOSECONDS));
+        } finally {
+            q.waiting.decrementAndGet();
+        }
+    }
+
+    public int pending(int kind, String taskQueue) {
+        return queue(kind, taskQueue).tasks.size();
+    }
+
+    public int waiting(int kind, String taskQueue) {
+        return queue(kind, taskQueue).waiting.get();
+    }
+
+    /** Drops everything in memory and loads {@code tasks} in task-id order. Used at startup. */
+    public synchronized void reset(Collection<TransferTask> tasks) {
+        queues.values().forEach(q -> q.tasks.clear());
+        tasks.stream().sorted(Comparator.comparingLong(TransferTask::taskId)).forEach(this::push);
+    }
+}

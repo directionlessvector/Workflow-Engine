@@ -86,37 +86,45 @@ Take `placeOrder` with two activities. Every numbered line is a real state trans
           insert transfer_task(workflow_task)
       commit → push to matching
 
- 2. Worker polls, receives history [e1, e2]
+ 2. Worker polls. Matching hands out the workflow task
+      tx: append [WorkflowTaskStarted(e3)]
+          delete the transfer_task row   ← the only place a task row is deleted (ADR-016)
+      commit → worker receives history [e1, e2, e3]
       replays placeOrder() from the top
       code calls charge() → SDK records intent, blocks the coroutine
       worker returns commands: [ScheduleActivityTask(charge)]
 
  3. Server validates commands against history
-      tx: append [WorkflowTaskStarted(e3), WorkflowTaskCompleted(e4),
-                  ActivityTaskScheduled(e5)]
+      tx: append [WorkflowTaskCompleted(e4), ActivityTaskScheduled(e5)]
           insert transfer_task(activity_task, scheduled_event_id=e5)
-          insert activity_state(idempotency_key = run_id + ":" + e5)
+          (Phase 2 adds: insert activity_state(idempotency_key = run_id + ":" + e5))
       commit → push to matching
 
- 4. Activity worker polls, receives charge task + idempotency key
+ 4. Activity worker polls. Matching hands out the activity task
+      tx: append [ActivityTaskStarted(e6)]
+          delete the transfer_task row
+      commit → worker receives charge + idempotency key (Phase 2)
       calls Stripe with that key as its idempotency header
       reports success
 
- 5. tx: append [ActivityTaskStarted(e6), ActivityTaskCompleted(e7),
-                WorkflowTaskScheduled(e8)]
+ 5. tx: append [ActivityTaskCompleted(e7), WorkflowTaskScheduled(e8)]
+          insert transfer_task(workflow_task, scheduled_event_id=e8)
       commit → push to matching
 
- 6. Worker polls, receives history [e1..e8]
+ 6. Worker polls. tx: append [WorkflowTaskStarted(e9)], delete the task row
+      worker receives history [e1..e9]
       replays placeOrder() FROM THE TOP again
       code calls charge() → SDK sees ActivityTaskCompleted(e7), returns stored result
                             WITHOUT calling Stripe
       code proceeds to reserve() → new intent
       worker returns commands: [ScheduleActivityTask(reserve)]
+      tx: append [WorkflowTaskCompleted(e10), ActivityTaskScheduled(e11)] + transfer task
 
- ... repeat until the function returns ...
+ ... reserve runs the same way: ActivityTaskStarted(e12), ActivityTaskCompleted(e13),
+     WorkflowTaskScheduled(e14), WorkflowTaskStarted(e15) ...
 
- n. worker returns [CompleteWorkflowExecution(result)]
-      tx: append [WorkflowTaskCompleted, WorkflowExecutionCompleted]
+ n. worker replays with both results recorded and returns [CompleteWorkflowExecution(result)]
+      tx: append [WorkflowTaskCompleted(e16), WorkflowExecutionCompleted(e17)]
           update workflow_executions SET state = COMPLETED
       commit
 ```

@@ -99,8 +99,16 @@ CREATE TABLE transfer_tasks (
 );
 ```
 
-Written in the same transaction as the history append. Deleted once pushed to matching
-and acknowledged. `task_id = (range_id << 24) + counter`, where the counter is held in
+Written in the same transaction as the history append that causes it. **A row is deleted
+only by the transaction that appends that task's Started event** (`WorkflowTaskStarted` or
+`ActivityTaskStarted`), never when it is pushed to matching and never on a timer. Matching is
+an in-memory cache of these rows: at startup the new owner loads every remaining row, so a
+task committed but not yet polled, or handed out but not yet marked Started, survives a
+restart (ADR-016). What the row does *not* cover is a task handed out **after** its Started
+event committed: if the worker then dies, nothing remains to retry it. Closing that gap is
+the timeouts of Phase 2.
+
+`task_id = (range_id << 24) + counter`, where the counter is held in
 memory by the shard owner (see "Task ids" below), so ordering within a shard is
 preserved across owners.
 
@@ -337,8 +345,9 @@ COMMIT;
 
 On a `23505`, roll back and look up the execution by `(shard_id, start_request_id)`:
 
-- **Found:** an idempotent retry. Return the existing run (`started = false`). This is the
-  `ux_exec_request` case.
+- **Found, same `workflow_id`:** an idempotent retry. Return the existing run
+  (`started = false`). This is the `ux_exec_request` case.
+- **Found, different `workflow_id`:** an error (see the notes below), never that run.
 - **Not found:** the violation was `ux_exec_running`. Another run of this `workflow_id` is
   live. Return "already running".
 
@@ -349,6 +358,12 @@ turn an idempotent retry into an error. The lookup runs after the rollback, beca
 aborted transaction cannot run statements, and needs no fence: it reads committed data.
 
 Notes:
+- A `request_id` is unique per shard, not per workflow. If the lookup finds a run of a
+  **different** `workflow_id`, the start is an error (`RequestIdConflictException`, HTTP 409
+  `REQUEST_ID_CONFLICT`), not that run: returning it would hand the caller someone else's
+  workflow. The same `request_id` with the same `workflow_id` is the idempotent retry.
+- The lookup runs on the connection the start used, after the rollback, so a start never
+  holds two connections at once.
 - `INSERT ... ON CONFLICT DO NOTHING` is not used: it cannot say which index was hit.
 - A start with no `request_id` stores `NULL`, so only `ux_exec_running` applies.
 - `ux_exec_request` does not look at `state`, so a repeated `request_id` also returns a run

@@ -24,6 +24,11 @@ public final class TaskIdAllocator {
         this.base = rangeId << 24;
     }
 
+    /** How many ids this range has handed out. */
+    public long issued() {
+        return Math.min(counter.get(), RANGE_SIZE);
+    }
+
     public long next() {
         long n = counter.getAndUpdate(c -> c < RANGE_SIZE ? c + 1 : c);
         if (n >= RANGE_SIZE) {

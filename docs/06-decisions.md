@@ -358,3 +358,41 @@ the timeout values were unchosen; and nothing created the shard rows.
   succeeds. The values are configurable, and tests shorten them.
 - The "still open" and "not chosen" notes in the progress log for these four items are
   resolved by this decision.
+
+---
+
+## ADR-016 — Transfer task lifecycle: delete at Started, reload at startup
+
+**Status.** Accepted (Phase 1).
+
+**Context.** `02-data-model.md` said a `transfer_tasks` row is deleted "once pushed to matching
+and acknowledged". Matching is in memory in Phase 1, and the Kafka scan that would re-find
+unpushed rows is Phase 3. A server that crashes after committing a task but before a worker
+polls it would lose the task: the row is gone or never re-read, and the run waits forever.
+
+**Decision.**
+1. A `transfer_tasks` row is deleted only inside the transaction that appends the task's
+   Started event (`WorkflowTaskStarted` or `ActivityTaskStarted`).
+2. Pushing to matching never deletes anything. Matching is a cache of the table.
+3. At startup, after acquiring the shard, the owner loads every remaining row into matching
+   in `task_id` order.
+4. A task whose run is closed, missing or no longer at the matching `next_event_id` is
+   dropped from memory when polled. Its row is left in place; cleaning those rows up is
+   the transfer processor's job in Phase 3.
+
+**Rejected.**
+- *Delete on push.* Loses the task if the process dies between commit and poll.
+- *Delete on ack from the worker.* The ack is a second write path with its own failure
+  window, and a task would be delivered again after it had already started.
+- *A periodic scan now.* It is the Phase 3 design (ack levels, Kafka) and would be built
+  twice. Reloading at startup covers the restart case, the only one in Phase 1's exit tests.
+
+**Consequence.**
+- Committed-but-unpolled and handed-out-but-not-started tasks survive a restart
+  (`TransferTaskRecoveryTest`).
+- **Not covered:** a task handed out after its Started event committed. If the worker dies
+  then, no row remains. Timeouts redeliver it in Phase 2: a workflow task that is started
+  and never answered, and an activity that throws or is killed mid-run.
+- Duplicate delivery is impossible within one process because loading happens before any
+  poll is served; across owners the fence makes the old owner's writes fail.
+

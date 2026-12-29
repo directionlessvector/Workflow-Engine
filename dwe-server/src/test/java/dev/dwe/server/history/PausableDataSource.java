@@ -36,6 +36,12 @@ final class PausableDataSource implements DataSource {
 
     private final DataSource delegate;
     private final AtomicReference<Pause> armed = new AtomicReference<>();
+    private volatile Runnable beforeEveryCommit = () -> {};
+
+    /** Runs just before each commit on every connection: the point after all ids are allocated. */
+    void beforeEveryCommit(Runnable hook) {
+        this.beforeEveryCommit = hook;
+    }
 
     PausableDataSource(DataSource delegate) {
         this.delegate = delegate;
@@ -61,6 +67,7 @@ final class PausableDataSource implements DataSource {
         return (Connection) Proxy.newProxyInstance(
                 Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                     if (method.getName().equals("commit")) {
+                        beforeEveryCommit.run();
                         Pause pause = armed.getAndSet(null);
                         if (pause != null) {
                             pause.reached.countDown();

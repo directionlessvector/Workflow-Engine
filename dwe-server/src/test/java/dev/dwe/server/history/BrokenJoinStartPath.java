@@ -40,7 +40,7 @@ final class BrokenJoinStartPath implements StartPath {
             }
             StartSql.appendStartEventsAndTask(c, shard, r, runId, now);
             c.commit();
-            return new StartResult(runId, true);
+            return new StartResult(runId, true, java.util.List.of());
         }
     }
 }

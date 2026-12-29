@@ -16,7 +16,7 @@ How to talk about this. The project is only worth what you can explain in the ro
 | Claim | Proven by | Evidence |
 |---|---|---|
 | A worker killed mid-workflow resumes and the activity ran once | Phase 1, exit 2 | TBD |
-| The fence is a lock: acquire blocks while a history write is open | Phase 1, exit 3 | TBD |
+| The fence is a lock: acquire blocks while a history write is open | Phase 1, exit 3 | **Proven 2026-12-29** by `ShardFencingTest`: with a start open at commit, B's acquire is seen waiting on a `Lock` in `pg_stat_activity` and returns only after A commits; the same scenario fails against the single-`UPDATE` join and the autocommit fence. See `07-progress.md` |
 | Non-determinism is detected and history stays valid | Phase 2, exit 1 | TBD |
 | Activity failures exhaust retries, then fail the run | Phase 2, exit 2 | TBD |
 | All retries of one activity share one idempotency key | Phase 2, exit 4 | TBD |
@@ -49,7 +49,7 @@ How to talk about this. The project is only worth what you can explain in the ro
 > it, so the engine hands every activity a stable idempotency key.
 > **[TARGET · Phase 2, exit 4]** And two processes can both think they own a shard after
 > a GC pause, so every write is fenced with a lease token checked in the database.
-> **[TARGET · write path in Phase 1; stale-owner rejection in Phase 3, exit 1]**
+> **[TARGET · stale-owner shutdown: Phase 3, exit 1]**
 >
 > I validated it with a seeded simulation harness that kills workers and shard owners at
 > random — `<W>` workflows, `<K>` induced failures, `<V>` invariant violations, and any
@@ -79,8 +79,9 @@ lock. A lock tells you that you *had* ownership; it cannot stop a paused process
 writing after its lease expired. So the lease carries a monotonically increasing
 `range_id` that every write transaction checks first, under a shared lock on the shard
 row held until commit. A new owner's acquire needs the exclusive lock, so it cannot
-commit between a write's check and its commit. **[TARGET · Phase 1 builds the write path
-and proves the lock with the two-connection test.]** The stale owner fails the check and
+commit between a write's check and its commit. (Proven in Phase 1 by the two-connection
+test: an acquire blocks while a write is open, and the same test fails against the join and
+autocommit versions.) The stale owner fails the check and
 shuts itself down. **[TARGET · Phase 3, exit 1: renewal, failover and shutdown are not
 built.]** (A plain read of the token is not enough: under READ COMMITTED the new owner
 can commit in the gap. That was my first design, and ADR-013 is why it changed. This part

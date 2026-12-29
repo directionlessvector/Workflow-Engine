@@ -41,17 +41,17 @@ Rules:
 - [x] docker-compose for Postgres
 
 ### Phase 1 — Single-shard core loop
-- [ ] `StartWorkflow`: fence, insert execution row, append; idempotent `request_id`, "already running"
-- [ ] Shard bootstrap at startup, acquire shard 0; lease 30 s, `lock_timeout` 2 s, idle-in-transaction timeout 10 s
-- [ ] In-process per-shard write lock from `task_id` allocation through commit
-- [ ] **Exit: concurrent writes to one shard commit in `task_id` order (written first, seen red without the lock)**
-- [ ] In-process matching with long-poll
+- [x] `StartWorkflow`: fence, insert execution row, append; idempotent `request_id`, "already running", request id reused for another workflow is an error
+- [x] Shard bootstrap at startup, acquire shard 0; lease 30 s, `lock_timeout` 2 s, idle-in-transaction timeout 10 s (no renewal loop: Phase 3)
+- [x] In-process per-shard write lock from `task_id` allocation through commit
+- [x] **Exit: concurrent writes to one shard commit in `task_id` order (written first, seen red without the lock)**
+- [x] In-process matching with long-poll; rebuilt from the outbox at startup (ADR-016)
 - [ ] Deterministic single-threaded executor
 - [ ] Replay engine resolving completed activities from history
-- [ ] Command validation against history
+- [ ] Command validation against history (structural checks done: `CommandApplier`; mismatch detection is Phase 2)
 - [ ] Activity worker: poll, execute, report
-- [ ] History write: shard `FOR SHARE` fence, compare-and-set on `next_event_id`, append, one transaction
-- [ ] **Exit: two-connection test, lease acquisition blocks while a history write is open (written first, seen red against the join and autocommit variants)**
+- [x] History write: shard `FOR SHARE` fence, compare-and-set on `next_event_id`, append, one transaction
+- [x] **Exit: two-connection test, lease acquisition blocks while a history write is open (written first, seen red against the join and autocommit variants)**
 - [ ] `placeOrder` demo workflow
 - [ ] **Exit: worker killed between activities, workflow still completes, `charge` ran once**
 
@@ -109,6 +109,59 @@ Rules:
 ---
 
 ## Log
+
+## 2026-12-29 — Phase 1, checkpoint 2: write path, matching, server loop over HTTP
+
+Built (each test written first):
+- `StartWorkflowTest` (7 cases), `AppendEventsTest`, `TaskIdOrderTest`, `MatchingServiceTest`,
+  `CommandApplierTest`, `WorkflowApiTest`, `TransferTaskRecoveryTest`. Suite: 159 tests, 0 failures
+  (three clean runs in a row).
+- `HistoryStore` is the only writer of history: `start`, `append`, plus reads. `ShardContext` carries
+  the per-shard in-process lock. `WorkflowService` and a REST controller drive the loop; matching is
+  in memory; `ShardManager.start()` is the startup path.
+
+Evidence for exit criteria:
+- **Exit 3 (the fence is a lock): passes.** `ShardFencingTest`. While a start is open at commit, a
+  second connection's acquire is seen waiting on a `Lock` in `pg_stat_activity` and returns
+  `range_id` 2 only after the commit. The same scenario fails against the first-draft single-`UPDATE`
+  join and against the fence run in autocommit ("B never waited on a lock"); both are kept as tests
+  that expect that exact failure. Step 6 pins `FOR SHARE` with a third connection's `FOR SHARE NOWAIT`.
+  Not proven by this: that a *stale owner* shuts itself down. That stays Phase 3, exit 1.
+- **Exit 4 (commit in task_id order): passes.** `TaskIdOrderTest`, seen red first with no lock
+  (W2 allocated an id and committed ahead of W1; the 50-writer run showed a gap), green with it.
+- Restart between commit and poll: `TransferTaskRecoveryTest`, seen red with the startup reload
+  removed. "Restart" discards matching and the shard context and re-runs the startup path against
+  the same database; it is not a process kill.
+
+Checks on the tests themselves (mutations, each reverted):
+- Start path: wrong `next_event_id`, missing or mis-pointed transfer task, no request-id lookup,
+  lookup skipping running or closed runs, "already running" turned into success, and
+  `ux_exec_running` covering closed runs each turn a specific `StartWorkflowTest` case red.
+- Append: skipping the fence, never deleting the consumed row, and loosening the compare-and-set to
+  `>=` each fail a test. The `>=` mutation first **survived**: the stale-id test only used an id
+  ahead of the row. Added `ofTwoWritersThatReadTheSameNextEventIdOnlyTheFirstWins`.
+
+Decided / changed:
+- ADR-016: transfer rows are deleted only by the transaction that appends the Started event, and
+  matching is rebuilt from them at startup. `02-data-model.md` and `01-architecture.md` (steps 2-n,
+  now the exact 17-event `placeOrder` history) updated.
+- A request id that matches a run of a different workflow id is an error (`REQUEST_ID_CONFLICT`).
+
+Phase 2 work found here (stranded tasks, not handled in Phase 1):
+- A worker that dies after a workflow task's `WorkflowTaskStarted` committed: no row is left, the run
+  waits forever. Needs the workflow-task timeout.
+- An activity that throws, or whose worker dies after `ActivityTaskStarted`: same. Needs the
+  activity timeouts and retry.
+- A long poll abandoned by a killed worker can still be handed a task by the server, which then
+  commits Started for a worker that is gone. Same fix.
+- An invalid command batch is rejected (HTTP 400) and nothing is appended, but the workflow task
+  stays Started with no way forward until it times out. Phase 2 turns this into `WorkflowTaskFailed`
+  plus a retry (exit 5).
+
+Still true:
+- Outbox rows for closed or missing runs are dropped from memory when polled but never deleted;
+  harmless, to be cleaned by the Phase 3 transfer processor.
+- No worker SDK, `placeOrder` or kill test yet (checkpoint 3).
 
 ## 2026-12-29 — Phase 1, checkpoint 1: wire DTOs, shard leases, fenced start
 

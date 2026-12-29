@@ -73,12 +73,21 @@ class ShardFencingTest extends DbTest {
     /** ...and must fail for each wrong one, or it proves nothing. */
     @Test
     void theScenarioFailsAgainstTheFirstDraftJoinFence() {
-        assertThrows(AssertionError.class, () -> leaseAcquisitionBlocksWhileAStartIsOpen(new BrokenJoinStartPath()));
+        assertFailsBecauseBNeverBlocked(new BrokenJoinStartPath());
     }
 
     @Test
     void theScenarioFailsAgainstAFenceRunInAutocommit() {
-        assertThrows(AssertionError.class, () -> leaseAcquisitionBlocksWhileAStartIsOpen(new AutocommitStartPath()));
+        assertFailsBecauseBNeverBlocked(new AutocommitStartPath());
+    }
+
+    /** The exact reason, not just the type: any other AssertionError would mean the test is broken. */
+    private void assertFailsBecauseBNeverBlocked(StartPath wrongPath) {
+        AssertionError failure = assertThrows(
+                AssertionError.class, () -> leaseAcquisitionBlocksWhileAStartIsOpen(wrongPath));
+        assertTrue(
+                failure.getMessage().startsWith("B never waited on a lock"),
+                "failed for the wrong reason: " + failure.getMessage());
     }
 
     @Test

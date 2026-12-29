@@ -12,6 +12,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
 
@@ -40,20 +42,23 @@ public final class HistoryStore {
     public StartResult start(ShardContext shard, StartWorkflowRequest request, UUID runId, Instant now) {
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
+            boolean locked = false;
             try {
                 fence(c, shard);
                 insertExecution(c, shard, request, runId, now);
+                shard.writeLock().lock(); // before the first task id, until commit or rollback
+                locked = true;
                 appendEvent(c, shard, request.workflowId(), runId, new Event.WorkflowExecutionStarted(
                         1, now, request.workflowType(), request.taskQueue(), request.input(), request.runTimeout()));
                 appendEvent(c, shard, request.workflowId(), runId,
                         new Event.WorkflowTaskScheduled(2, now, request.taskQueue()));
-                insertWorkflowTransferTask(c, shard, request, runId, 2);
+                TransferTask task = insertWorkflowTransferTask(c, shard, request, runId, 2);
                 c.commit();
-                return new StartResult(runId, true);
+                return new StartResult(runId, true, List.of(task));
             } catch (SQLException e) {
                 c.rollback();
                 if (UNIQUE_VIOLATION.equals(e.getSQLState())) {
-                    return existingRunOrAlreadyRunning(shard, request);
+                    return existingRunOrAlreadyRunning(c, shard, request);
                 }
                 throw e;
             } catch (RuntimeException | JsonProcessingException e) {
@@ -62,9 +67,159 @@ public final class HistoryStore {
                     throw re;
                 }
                 throw new IllegalStateException("event is not serializable", e);
+            } finally {
+                if (locked) {
+                    shard.writeLock().unlock();
+                }
             }
         } catch (SQLException e) {
             throw new DatabaseException("start failed", e);
+        }
+    }
+
+    /**
+     * Appends events to an existing run: fence, compare-and-set on {@code next_event_id}, then the
+     * events, new outbox rows and consumed outbox rows, all in one transaction.
+     *
+     * <p>Locks are always taken in this order, which is what keeps them deadlock-free: the shard
+     * row's share lock, then the execution row (the compare-and-set), then the in-process lock.
+     *
+     * @throws FencedException this owner no longer holds the shard
+     * @throws HistoryConflictException {@code next_event_id} moved, or the run does not exist
+     */
+    public AppendResult append(ShardContext shard, AppendRequest request) {
+        List<Event> events = request.events();
+        if (events.isEmpty()) {
+            throw new IllegalArgumentException("an append needs at least one event");
+        }
+        for (int i = 0; i < events.size(); i++) {
+            if (events.get(i).eventId() != request.expectedNextEventId() + i) {
+                throw new IllegalArgumentException("event ids must be dense from " + request.expectedNextEventId()
+                        + ": event " + i + " has id " + events.get(i).eventId());
+            }
+        }
+        long nextEventId = request.expectedNextEventId() + events.size();
+        Instant lastTime = events.get(events.size() - 1).eventTime();
+
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            boolean locked = false;
+            try {
+                fence(c, shard);
+                try (PreparedStatement ps = c.prepareStatement("UPDATE workflow_executions SET next_event_id = ?,"
+                        + " last_event_time = ?, state = COALESCE(?, state) WHERE shard_id = ? AND workflow_id = ?"
+                        + " AND run_id = ? AND next_event_id = ?")) {
+                    ps.setLong(1, nextEventId);
+                    ps.setTimestamp(2, Timestamp.from(lastTime));
+                    if (request.newState() == null) {
+                        ps.setNull(3, java.sql.Types.SMALLINT);
+                    } else {
+                        ps.setShort(3, request.newState().shortValue());
+                    }
+                    ps.setInt(4, shard.shardId());
+                    ps.setString(5, request.workflowId());
+                    ps.setObject(6, request.runId());
+                    ps.setLong(7, request.expectedNextEventId());
+                    if (ps.executeUpdate() == 0) {
+                        throw new HistoryConflictException(
+                                request.workflowId(), request.runId(), request.expectedNextEventId());
+                    }
+                }
+                if (!request.newTasks().isEmpty()) {
+                    shard.writeLock().lock();
+                    locked = true;
+                }
+                for (Event event : events) {
+                    appendEvent(c, shard, request.workflowId(), request.runId(), event);
+                }
+                List<TransferTask> created = new java.util.ArrayList<>();
+                for (NewTransferTask t : request.newTasks()) {
+                    created.add(insertTransferTask(c, shard, request.workflowId(), request.runId(), t));
+                }
+                for (long consumed : request.consumedTaskIds()) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "DELETE FROM transfer_tasks WHERE shard_id = ? AND task_id = ?")) {
+                        ps.setInt(1, shard.shardId());
+                        ps.setLong(2, consumed);
+                        ps.executeUpdate();
+                    }
+                }
+                c.commit();
+                return new AppendResult(nextEventId, created);
+            } catch (SQLException | RuntimeException | JsonProcessingException e) {
+                c.rollback();
+                if (e instanceof RuntimeException re) {
+                    throw re;
+                }
+                if (e instanceof SQLException se) {
+                    throw se;
+                }
+                throw new IllegalStateException("event is not serializable", e);
+            } finally {
+                if (locked) {
+                    shard.writeLock().unlock();
+                }
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("append failed", e);
+        }
+    }
+
+    public Optional<ExecutionState> loadExecution(int shardId, String workflowId, UUID runId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT workflow_type, task_queue, state, next_event_id"
+                        + " FROM workflow_executions WHERE shard_id = ? AND workflow_id = ? AND run_id = ?")) {
+            ps.setInt(1, shardId);
+            ps.setString(2, workflowId);
+            ps.setObject(3, runId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next()
+                        ? Optional.of(new ExecutionState(shardId, workflowId, runId, rs.getString(1), rs.getString(2),
+                                rs.getInt(3), rs.getLong(4)))
+                        : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("load execution failed", e);
+        }
+    }
+
+    /** Every outbox row of the shard, oldest first. Matching is rebuilt from these at startup. */
+    public List<TransferTask> loadTransferTasks(int shardId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT task_id, kind, workflow_id, run_id,"
+                        + " scheduled_event_id, task_queue FROM transfer_tasks WHERE shard_id = ? ORDER BY task_id")) {
+            ps.setInt(1, shardId);
+            List<TransferTask> tasks = new java.util.ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    tasks.add(new TransferTask(shardId, rs.getLong(1), rs.getInt(2), rs.getString(3),
+                            rs.getObject(4, UUID.class), rs.getLong(5), rs.getString(6)));
+                }
+            }
+            return tasks;
+        } catch (SQLException e) {
+            throw new DatabaseException("load transfer tasks failed", e);
+        }
+    }
+
+    public List<Event> readHistory(int shardId, String workflowId, UUID runId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT payload::text FROM history_events"
+                        + " WHERE shard_id = ? AND workflow_id = ? AND run_id = ? ORDER BY event_id")) {
+            ps.setInt(1, shardId);
+            ps.setString(2, workflowId);
+            ps.setObject(3, runId);
+            List<Event> events = new java.util.ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    events.add(DweJson.mapper().readValue(rs.getString(1), Event.class));
+                }
+            }
+            return events;
+        } catch (SQLException e) {
+            throw new DatabaseException("read history failed", e);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("stored event is not readable", e);
         }
     }
 
@@ -112,38 +267,56 @@ public final class HistoryStore {
         }
     }
 
-    private static void insertWorkflowTransferTask(
+    private static TransferTask insertWorkflowTransferTask(
             Connection c, ShardContext shard, StartWorkflowRequest r, UUID runId, long scheduledEventId)
             throws SQLException {
+        return insertTransferTask(c, shard, r.workflowId(), runId,
+                new NewTransferTask(TransferTask.WORKFLOW, scheduledEventId, r.taskQueue()));
+    }
+
+    private static TransferTask insertTransferTask(
+            Connection c, ShardContext shard, String workflowId, UUID runId, NewTransferTask t) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO transfer_tasks (shard_id, task_id, kind,"
-                + " workflow_id, run_id, scheduled_event_id, task_queue) VALUES (?, ?, 0, ?, ?, ?, ?)")) {
+                + " workflow_id, run_id, scheduled_event_id, task_queue) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
+            long taskId = shard.taskIds().next();
             ps.setInt(1, shard.shardId());
-            ps.setLong(2, shard.taskIds().next());
-            ps.setString(3, r.workflowId());
-            ps.setObject(4, runId);
-            ps.setLong(5, scheduledEventId);
-            ps.setString(6, r.taskQueue());
+            ps.setLong(2, taskId);
+            ps.setShort(3, (short) t.kind());
+            ps.setString(4, workflowId);
+            ps.setObject(5, runId);
+            ps.setLong(6, t.scheduledEventId());
+            ps.setString(7, t.taskQueue());
             ps.executeUpdate();
+            return new TransferTask(
+                    shard.shardId(), taskId, t.kind(), workflowId, runId, t.scheduledEventId(), t.taskQueue());
         }
     }
 
     /**
-     * After a 23505 and a rollback: decide by looking, never by the violated constraint's name. A
-     * retry of a still-running start violates both indexes and Postgres may report either.
+     * After a 23505 and a rollback, on the same connection (a second one would be opened while this
+     * one is still held): decide by looking, never by the violated constraint's name. A retry of a
+     * still-running start violates both indexes and Postgres may report either.
+     *
+     * <p>Request ids are unique per shard, not per workflow, so a hit for a different workflow id
+     * is an error: returning that run would hand the caller someone else's workflow.
      */
-    private StartResult existingRunOrAlreadyRunning(ShardContext shard, StartWorkflowRequest request)
+    private static StartResult existingRunOrAlreadyRunning(Connection c, ShardContext shard, StartWorkflowRequest request)
             throws SQLException {
         if (request.requestId() != null) {
-            try (Connection c = dataSource.getConnection();
-                    PreparedStatement ps = c.prepareStatement(
-                            "SELECT run_id FROM workflow_executions WHERE shard_id = ? AND start_request_id = ?")) {
+            try (PreparedStatement ps = c.prepareStatement("SELECT run_id, workflow_id FROM workflow_executions"
+                    + " WHERE shard_id = ? AND start_request_id = ?")) {
                 ps.setInt(1, shard.shardId());
                 ps.setString(2, request.requestId());
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
-                        return new StartResult(rs.getObject(1, UUID.class), false);
+                        if (!rs.getString(2).equals(request.workflowId())) {
+                            throw new RequestIdConflictException(request.requestId(), rs.getString(2), request.workflowId());
+                        }
+                        return new StartResult(rs.getObject(1, UUID.class), false, List.of());
                     }
                 }
+            } finally {
+                c.rollback(); // end the read-only transaction so the connection returns clean
             }
         }
         throw new AlreadyRunningException(request.workflowId());

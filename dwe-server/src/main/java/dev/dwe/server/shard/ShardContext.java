@@ -1,9 +1,17 @@
 package dev.dwe.server.shard;
 
-/** Everything a history write needs to know about the shard it writes to. */
-public record ShardContext(int shardId, long rangeId, TaskIdAllocator taskIds) {
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * Everything a history write needs to know about the shard it writes to.
+ *
+ * <p>{@code writeLock} is the one in-process lock per shard (ADR-015): a write that allocates task
+ * ids takes it before the first allocation and releases it only after its transaction has
+ * committed or rolled back, so writes to a shard commit in {@code task_id} order.
+ */
+public record ShardContext(int shardId, long rangeId, TaskIdAllocator taskIds, ReentrantLock writeLock) {
 
     public static ShardContext of(ShardLease lease) {
-        return new ShardContext(lease.shardId(), lease.rangeId(), new TaskIdAllocator(lease.rangeId()));
+        return new ShardContext(lease.shardId(), lease.rangeId(), new TaskIdAllocator(lease.rangeId()), new ReentrantLock());
     }
 }
