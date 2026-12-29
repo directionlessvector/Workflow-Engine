@@ -35,12 +35,16 @@ public final class DeterministicExecutor {
 
     public static final class Coroutine {
 
+        private static final int MAX_YIELDS_WHILE_DESTROYED = 16;
+
         private final Semaphore toBody = new Semaphore(0);
         private final Semaphore toDriver = new Semaphore(0);
         private final Thread thread;
         private volatile boolean started;
         private volatile boolean done;
         private volatile boolean destroyed;
+        private volatile boolean abandoned;
+        private int yieldsWhileDestroyed; // body thread only
         private volatile Throwable failure;
 
         private Coroutine(String name, Runnable body) {
@@ -100,15 +104,52 @@ public final class DeterministicExecutor {
             toDriver.acquireUninterruptibly();
         }
 
+        /**
+         * True if the body ignored the destroy: it caught the unwind and kept blocking. Such a
+         * thread is parked for good (it cannot be killed safely) and counts as a leak.
+         */
+        public boolean isAbandoned() {
+            return abandoned;
+        }
+
         private void yieldFromBody() {
             if (destroyed) {
-                throw new DestroyedError(); // a finally block that blocks again must not hang the unwind
+                unwindOrAbandon();
             }
             toDriver.release();
             toBody.acquireUninterruptibly();
             if (destroyed) {
+                yieldsWhileDestroyed++;
                 throw new DestroyedError();
             }
+        }
+
+        /**
+         * Called when the body blocks again after destroy. A finally block that waits a few times
+         * is allowed to: each wait ends in another unwind. A body that does it more than
+         * {@link #MAX_YIELDS_WHILE_DESTROYED} times is swallowing the signal in a loop, so it is
+         * released from the driver's wait and parked forever, rather than hanging the driver or
+         * spinning a core.
+         */
+        private void unwindOrAbandon() {
+            if (++yieldsWhileDestroyed <= MAX_YIELDS_WHILE_DESTROYED) {
+                throw new DestroyedError();
+            }
+            abandoned = true;
+            toDriver.release(); // destroy() is waiting on this
+            new Semaphore(0).acquireUninterruptibly(); // parked for good
+        }
+
+        /** For workflow-side calls that would otherwise act: while being destroyed they unwind instead. */
+        void checkNotDestroyed() {
+            if (destroyed) {
+                unwindOrAbandon();
+            }
+        }
+
+        /** True once destroy() has begun: workflow code still running is only unwinding. */
+        public boolean isDestroyed() {
+            return destroyed;
         }
     }
 }

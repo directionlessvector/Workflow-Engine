@@ -20,11 +20,13 @@ import dev.dwe.sdk.internal.H;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** The worker's loops against a scripted server: poll, do the work, respond, and survive trouble. */
 class WorkerLoopTest {
@@ -49,6 +51,24 @@ class WorkerLoopTest {
         }
     }
 
+    public interface Swallower {
+        @WorkflowMethod
+        String swallow(Order order);
+    }
+
+    public static class SwallowerImpl implements Swallower {
+        @Override
+        public String swallow(Order order) {
+            while (true) {
+                try {
+                    return Workflow.newActivityStub(Payments.class, ActivityOptions.defaults()).charge(order).chargeId();
+                } catch (Throwable swallowed) {
+                    // workflow bug: eats the signal that ends a replay
+                }
+            }
+        }
+    }
+
     static class PaymentsImpl implements Payments {
         final List<Order> charged = new CopyOnWriteArrayList<>();
 
@@ -63,7 +83,7 @@ class WorkerLoopTest {
     private static final String WF_DONE = "/api/workflow-tasks/complete";
     private static final String ACT_POLL = "/api/activity-tasks/poll";
     private static final String ACT_DONE = "/api/activity-tasks/complete";
-    private static final TaskToken TOKEN = new TaskToken(0, "order-1", UUID.fromString("11111111-2222-3333-4444-555555555555"), 2);
+    private static final TaskToken TOKEN = new TaskToken(0, "order-1", UUID.fromString("11111111-2222-3333-4444-555555555555"), 2, 1);
     private static final WorkerOptions FAST = new WorkerOptions(0, Duration.ofMillis(50));
 
     private FakeServer server;
@@ -120,7 +140,7 @@ class WorkerLoopTest {
     @Test
     void aPolledActivityTaskIsRunOnceAndItsResultIsSentBack() throws Exception {
         var impl = new PaymentsImpl();
-        server.script(ACT_POLL, FakeServer.Reply.ok(new PollActivityTaskResponse(TOKEN, "charge", H.json(new Order("o-9")))));
+        server.script(ACT_POLL, FakeServer.Reply.ok(new PollActivityTaskResponse(TOKEN, "charge", H.json(new Order("o-9")), "k", 1)));
         newWorker(FAST).registerActivities(impl).start();
 
         await(() -> server.count(ACT_DONE) == 1, "the activity completion");
@@ -174,7 +194,7 @@ class WorkerLoopTest {
         Payments exploding = order -> {
             throw new IllegalStateException("card declined");
         };
-        server.script(ACT_POLL, FakeServer.Reply.ok(new PollActivityTaskResponse(TOKEN, "charge", H.json(new Order("o-1")))));
+        server.script(ACT_POLL, FakeServer.Reply.ok(new PollActivityTaskResponse(TOKEN, "charge", H.json(new Order("o-1")), "k", 1)));
         newWorker(FAST).registerActivities(exploding).start();
 
         await(() -> server.count(ACT_POLL) >= 3, "polling to continue after the failure");
@@ -195,5 +215,17 @@ class WorkerLoopTest {
 
         assertEquals(wf, server.count(WF_POLL));
         assertEquals(act, server.count(ACT_POLL));
+    }
+
+    @Test
+    @Timeout(value = 20, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aWorkflowThatSwallowsThrowableDoesNotStopTheWorkerAnsweringTheNextTask() throws Exception {
+        server.script(WF_POLL, FakeServer.Reply.ok(workflowTask("swallow")), FakeServer.Reply.ok(workflowTask("placeOrder")));
+        newWorker(FAST)
+                .registerWorkflow(Swallower.class, SwallowerImpl::new)
+                .registerWorkflow(OrderWorkflow.class, OrderWorkflowImpl::new)
+                .start();
+
+        await(() -> server.count(WF_DONE) == 2, "both tasks to be answered");
     }
 }

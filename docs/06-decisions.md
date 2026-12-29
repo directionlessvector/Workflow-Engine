@@ -453,3 +453,73 @@ request timeout must exceed that. **No dependency is added.**
   be `SIGKILL`ed; the build makes `dwe-examples` tests depend on `:dwe-server:bootJar`, but no
   server code is on the examples' classpath.
 
+---
+
+## ADR-018 — Activity state machine: retries live in `activity_state`, not in history
+
+**Context.** Phase 2 adds activity retries and timeouts. Something durable must remember the attempt
+number and when the next attempt is due, and it must survive a server or worker crash. Invariant 2
+as first written ("every history write is doubly conditional on `range_id` and `next_event_id`")
+cannot cover a retry decision that appends no event.
+
+**Decision.**
+1. Retry bookkeeping is server state in `activity_state` plus timers. Every transition
+   (complete, fail, time out, retry fire) updates `activity_state` **conditionally on `attempt`
+   and `state`**, in the same transaction as everything else it does, fenced on `range_id`, and
+   rolls back on 0 rows. Two racing transitions (a completion and a start-to-close retry) are
+   decided by that row: exactly one wins, proven with two real connections.
+2. CLAUDE.md §1.2 is reworded: *every history append is conditional on `range_id` and
+   `next_event_id`; every other state change is fenced on `range_id` and conditional on its own row.*
+3. **`ActivityTaskStarted` is not appended at poll.** The poll records the start and the attempt in
+   `activity_state` and deletes the transfer row in that same transaction (this amends ADR-016: the
+   row is deleted by the transaction that marks the attempt started, which for activities is an
+   `activity_state` update, for workflow tasks still the `WorkflowTaskStarted` append).
+   `ActivityTaskStarted(attempt)` is appended together with the final outcome
+   (`Completed`/`Failed`/`TimedOut`). Intermediate failed attempts are not events.
+4. The idempotency key is `IdempotencyKey.of(runId, scheduledEventId)` and takes no attempt
+   (invariant 4); the task token carries the attempt so a late report from an earlier attempt is
+   refused with `STALE_TASK`.
+5. `startToClose` is required (with a default) so no activity can strand.
+6. A workflow task that keeps failing records only its **first** consecutive `WorkflowTaskFailed`; the
+   consecutive-failure count lives in a column (V2 migration), so a failing run's history stops growing.
+
+**Rejected.**
+- *Append an event for every attempt and every retry decision.* Keeps invariant 2 literal, but puts
+  retry noise in every history and needs a "final or not" flag on every failure event. A workflow
+  that retries for an hour would replay thousands of events that mean nothing to it.
+- *Retry in the worker.* A worker-side loop dies with the worker, which is exactly the crash this
+  design exists to recover from.
+- *Append `ActivityTaskStarted` at poll (as Phase 1 does).* Costs one history append, one CAS and one
+  workflow-visible event per attempt for information no workflow code reads.
+
+**Consequence.** Crash detection latency equals `startToClose` (no heartbeats in Phase 2). A
+duplicate side effect stays possible; the downstream must honour the key. The state machine is
+built in checkpoint B; checkpoint A (SDK) only fixes the wire shape (`TaskToken.attempt`,
+`PollActivityTaskResponse.idempotencyKey/attempt`, the two `...Failed` requests).
+
+---
+
+## ADR-019 — Replay is an event loop over workflow tasks; time and determinism come from the log
+
+**Decision.** `WorkflowReplayer` walks history one workflow task at a time. A task is a round if it
+completed or is the last one; failed and timed-out tasks recorded nothing and are skipped. Per round:
+the effects visible before that `WorkflowTaskStarted` (activity outcomes, fired timers) are applied,
+`Workflow.now()` becomes that event's time (invariant 7), the **same** coroutine is resumed, and the
+commands it produced are compared to the command events recorded after that task's
+`WorkflowTaskCompleted`. Any difference is `NonDeterminismException` (invariant 5): no commands are
+returned, nothing is appended. The last round's commands are the result.
+`randomUUID`/`newRandom` are seeded from the run id and a call counter; `sideEffect` runs once and
+records a `SideEffect` marker. A destroyed coroutine that swallows the unwind is parked after 16
+re-blocks, counted and logged at WARN (`WorkflowReplayer.abandonedThreads()`), and cannot emit commands.
+
+**Rejected.**
+- *Match calls to history by lookup and replay once at the end (Phase 1).* Cannot give `now()` a
+  per-task value and cannot see a divergence, only a missing result.
+- *Detect divergence on the server.* The server has no workflow code; it can only check commands
+  structurally. The SDK is the only party that can compare code with history.
+- *Kill the workflow thread (`Thread.stop`/interrupt) when it swallows the unwind.* Not possible on
+  Java 21 without `Thread.stop` (removed); parking is the only safe way to give the driver its thread back.
+
+**Consequence.** A workflow that loops forever without ever blocking cannot be stopped; a per-task
+deadline in the worker is future work. One thread leaks per swallowing workflow per replay.
+

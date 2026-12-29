@@ -1,0 +1,13 @@
+{
+  "taskToken": {
+    "shardId": 3,
+    "workflowId": "order-1",
+    "runId": "11111111-2222-3333-4444-555555555555",
+    "scheduledEventId": 5,
+    "attempt": 2
+  },
+  "activityType": "charge",
+  "input": { "orderId": "order-123" },
+  "idempotencyKey": "11111111-2222-3333-4444-555555555555:5",
+  "attempt": 2
+}

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import dev.dwe.common.Failure;
 import dev.dwe.common.command.Command;
 import dev.dwe.common.event.Event;
 import dev.dwe.common.json.DweJson;
@@ -19,7 +20,7 @@ class ApiJsonTest {
 
     private static final UUID RUN = UUID.fromString("11111111-2222-3333-4444-555555555555");
     private static final Instant T = Instant.parse("2026-01-02T03:04:05.123Z");
-    private static final TaskToken TOKEN = new TaskToken(3, "order-1", RUN, 5);
+    private static final TaskToken TOKEN = new TaskToken(3, "order-1", RUN, 5, 2);
     private static final JsonNode INPUT = TextNode.valueOf("order-1");
 
     private static <T> T roundTrip(T value, Class<T> type) throws Exception {
@@ -67,7 +68,7 @@ class ApiJsonTest {
 
     @Test
     void activityTaskAndItsCompletionRoundTrip() throws Exception {
-        var task = new PollActivityTaskResponse(TOKEN, "charge", INPUT);
+        var task = new PollActivityTaskResponse(TOKEN, "charge", INPUT, "run:5", 2);
         var done = new RespondActivityTaskCompletedRequest(TOKEN, TextNode.valueOf("ok"));
         assertEquals(task, roundTrip(task, PollActivityTaskResponse.class));
         assertEquals(done, roundTrip(done, RespondActivityTaskCompletedRequest.class));
@@ -83,5 +84,28 @@ class ApiJsonTest {
     void historyResponseRoundTrips() throws Exception {
         var response = new GetHistoryResponse(List.of(new Event.WorkflowTaskScheduled(2, T, "orders")));
         assertEquals(response, roundTrip(response, GetHistoryResponse.class));
+    }
+
+    @Test
+    void theTokenCarriesTheAttemptSoALateReportFromAnEarlierAttemptCanBeRefused() throws Exception {
+        assertEquals(2, roundTrip(TOKEN, TaskToken.class).attempt());
+        assertTrue(DweJson.mapper().writeValueAsString(TOKEN).contains("\"attempt\":2"));
+    }
+
+    @Test
+    void theActivityTaskCarriesTheIdempotencyKeyAndTheAttempt() throws Exception {
+        var task = new PollActivityTaskResponse(TOKEN, "charge", INPUT, "run:5", 2);
+        var read = roundTrip(task, PollActivityTaskResponse.class);
+        assertEquals("run:5", read.idempotencyKey());
+        assertEquals(2, read.attempt());
+    }
+
+    @Test
+    void failureReportsRoundTrip() throws Exception {
+        var failure = new Failure("IllegalStateException", "card declined", "at X.y(X.java:1)");
+        var activity = new RespondActivityTaskFailedRequest(TOKEN, failure);
+        var workflow = new RespondWorkflowTaskFailedRequest(TOKEN, failure);
+        assertEquals(activity, roundTrip(activity, RespondActivityTaskFailedRequest.class));
+        assertEquals(workflow, roundTrip(workflow, RespondWorkflowTaskFailedRequest.class));
     }
 }

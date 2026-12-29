@@ -1,5 +1,6 @@
 package dev.dwe.server.service;
 
+import dev.dwe.common.IdempotencyKey;
 import dev.dwe.common.api.GetHistoryResponse;
 import dev.dwe.common.api.PollActivityTaskResponse;
 import dev.dwe.common.api.PollTaskRequest;
@@ -96,7 +97,7 @@ public class WorkflowService {
             }
             List<Event> events = history.readHistory(task.shardId(), task.workflowId(), task.runId());
             return Optional.of(new PollWorkflowTaskResponse(
-                    new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId()),
+                    new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId(), 0),
                     state.get().workflowType(), events));
         }
     }
@@ -161,8 +162,9 @@ public class WorkflowService {
                     continue; // another write landed first: reload and try again
                 }
                 return Optional.of(new PollActivityTaskResponse(
-                        new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId()),
-                        scheduled.activityType(), scheduled.input()));
+                        new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId(), 1),
+                        scheduled.activityType(), scheduled.input(),
+                        IdempotencyKey.of(task.runId(), task.scheduledEventId()), 1)); // Phase 1: no retries yet, so always attempt 1
             }
         }
     }

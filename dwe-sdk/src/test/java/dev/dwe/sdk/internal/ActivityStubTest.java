@@ -83,7 +83,10 @@ class ActivityStubTest {
 
         assertTrue(co.isDone(), "nothing to wait for");
         assertEquals(new Receipt("ch-1"), result.get());
-        assertTrue(ctx.commands().isEmpty(), "a completed activity is never scheduled again");
+        // The call re-emits the command it made last time; WorkflowReplayer matches it against history
+        // and returns only commands beyond it (see WorkflowReplayerTest, NonDeterminismTest).
+        assertEquals(1, ctx.commands().size());
+        assertEquals("charge", ((Command.ScheduleActivityTask) ctx.commands().get(0)).activityType());
     }
 
     @Test
@@ -95,7 +98,7 @@ class ActivityStubTest {
         Coroutine co = run(ctx, p -> p.charge(ORDER));
 
         assertFalse(co.isDone());
-        assertTrue(ctx.commands().isEmpty(), "the intent is already in history");
+        assertEquals(1, ctx.commands().size(), "re-emitted so the replayer can match it to the recorded one");
         co.destroy();
     }
 
@@ -114,8 +117,8 @@ class ActivityStubTest {
 
         assertFalse(co.isDone());
         assertNull(pong.get());
-        assertEquals(1, ctx.commands().size());
-        assertEquals("ping", ((Command.ScheduleActivityTask) ctx.commands().get(0)).activityType());
+        assertEquals(2, ctx.commands().size(), "the recorded charge is re-emitted, then the new ping");
+        assertEquals("ping", ((Command.ScheduleActivityTask) ctx.commands().get(1)).activityType());
         co.destroy();
     }
 

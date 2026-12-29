@@ -29,9 +29,10 @@ and asks rather than proceeding.
    `Math.random()`, no `UUID.randomUUID()`, no unordered-collection iteration, no
    raw threads in workflow code. Use `Workflow.now()`, `Workflow.randomUUID()`,
    `Workflow.sleep()`, `Workflow.newRandom()`.
-2. **Every history write is doubly conditional** — on the shard's `range_id`
-   (fencing) and on the execution's `next_event_id` (optimistic concurrency).
-   A write without both is a bug, no exceptions.
+2. **Every history append is conditional on the shard's `range_id`** (fencing) **and on the
+   execution's `next_event_id`** (optimistic concurrency). Every other state change (activity
+   state, timers, retry bookkeeping) is fenced on `range_id` and conditional on its own row.
+   A write without its conditions is a bug, no exceptions.
 3. **History append and outbound task row go in the same transaction.** Never
    publish to Kafka inside a DB transaction; never publish before commit.
 4. **Activities get a stable idempotency key** derived from

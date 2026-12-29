@@ -110,6 +110,41 @@ Rules:
 
 ## Log
 
+## 2026-12-29 — Phase 2, checkpoint A: SDK (replay rounds, non-determinism, wire shape)
+
+Plan: `docs/superpowers/plans/2026-12-29-phase-2.md` (approved with changes; ADR-018, ADR-019).
+CLAUDE.md §1.2 reworded as approved.
+
+Built (SDK and wire only; no server behaviour changed):
+- **Phase 1 bug found and fixed:** workflow code with `catch (Throwable)` around a blocking call in a
+  loop hung `destroy()` forever, spun a core, and grew `commands` until the heap ran out (every
+  swallowed iteration added a command). Red first (timeouts, then `OutOfMemoryError`), now green.
+  `Coroutine` parks an abandoned body after 16 re-blocks and reports `isAbandoned()`; the replayer
+  counts and logs it; commands cannot be emitted while destroyed.
+- `WorkflowReplayer` rewritten as an event loop over workflow tasks (ADR-019): `Workflow.now()` from
+  `WorkflowTaskStarted`, one coroutine across rounds, failed tasks skipped, `NonDeterminismException`.
+- New SDK API: `Workflow.now/sleep/randomUUID/newRandom/sideEffect`, `ActivityFailure`
+  (a Failed or TimedOut activity event raises it in workflow code).
+- Wire: `TaskToken.attempt`, `PollActivityTaskResponse.idempotencyKey/attempt`,
+  `RespondActivityTaskFailedRequest`, `RespondWorkflowTaskFailedRequest`, `IdempotencyKey`
+  (no attempt parameter, enforced by a reflection test). Three new golden fixtures.
+  The server compiles against the new shapes and sends `attempt` 1 with the key; no retry logic yet.
+
+Verified:
+- `./gradlew clean test`: 237 tests, 0 failures (common 87, server 86, sdk 62, examples 2).
+- Red first: catch-Throwable tests (3 levels) timed out / ran out of heap before the fix.
+- Mutations, each killed: command guard removed (2 tests), comparison skipped (4), wall clock for
+  `now()` (2), side effect always re-run (1), real random UUID (1), attempt-taking key overload (1).
+
+Not done / known:
+- The worker still leaves a throwing workflow, an unknown type or a failed activity unanswered:
+  failure reporting needs the server endpoints (checkpoint B). No cap on leaked threads yet, only
+  the counter and the WARN. A workflow that loops forever without blocking is not handled.
+- The non-determinism e2e (exit 1), retries, timers and workflow-task failure are checkpoints B and C.
+
+Next:
+- Review checkpoint A. Then checkpoint B (server): V2 migration, activity state machine, timers.
+
 ## 2026-12-29 — Phase 1, checkpoint 3: SDK, placeOrder, and the two end-to-end exits
 
 Built (tests first, each watched red; SDK 27 + 7 tests, examples 2):

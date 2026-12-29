@@ -11,9 +11,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.dwe.sdk.internal.DeterministicExecutor.Coroutine;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Workflow code runs on its own thread, but never at the same time as the thread driving it:
@@ -141,5 +144,54 @@ class DeterministicExecutorTest {
     @Test
     void yieldingOutsideAWorkflowThreadIsAnError() {
         assertThrows(IllegalStateException.class, DeterministicExecutor::yieldNow);
+    }
+
+    /**
+     * Workflow code that wraps a blocking call in catch (Throwable) inside a loop swallows the
+     * destroy signal every time. destroy() must still return: a worker thread that waits on a
+     * misbehaving workflow forever would stop answering every other workflow task.
+     */
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void destroyReturnsEvenWhenTheBodySwallowsThrowableInALoop() {
+        AtomicInteger yields = new AtomicInteger();
+        Coroutine co = DeterministicExecutor.spawn("swallower", () -> {
+            while (true) {
+                try {
+                    yields.incrementAndGet();
+                    DeterministicExecutor.yieldNow();
+                } catch (Throwable swallowed) {
+                    // workflow bug: the destroy signal is eaten and the loop goes round again
+                }
+            }
+        });
+        assertTrue(co.resume());
+
+        co.destroy();
+
+        assertTrue(yields.get() >= 1);
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aBodyThatSwallowsTheDestroyDoesNotKeepAThreadSpinning() throws Exception {
+        AtomicInteger yields = new AtomicInteger();
+        Coroutine co = DeterministicExecutor.spawn("swallower", () -> {
+            while (true) {
+                try {
+                    yields.incrementAndGet();
+                    DeterministicExecutor.yieldNow();
+                } catch (Throwable swallowed) {
+                    // see above
+                }
+            }
+        });
+        co.resume();
+        co.destroy();
+
+        int atDestroy = yields.get();
+        Thread.sleep(200);
+
+        assertEquals(atDestroy, yields.get(), "an abandoned body must be parked, not spinning a core");
     }
 }

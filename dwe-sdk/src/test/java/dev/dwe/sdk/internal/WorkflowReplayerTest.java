@@ -10,13 +10,15 @@ import dev.dwe.sdk.ActivityOptions;
 import dev.dwe.sdk.Workflow;
 import dev.dwe.sdk.WorkflowMethod;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** Invariant 1 in action: the workflow is a function of its history, replayed from the top each task. */
 class WorkflowReplayerTest {
 
-    record Order(String id, int cents) {}
+    public record Order(String id, int cents) {}
 
     record Receipt(String chargeId) {}
 
@@ -61,6 +63,25 @@ class WorkflowReplayerTest {
         @Override
         public String run() {
             throw new IllegalStateException("workflow bug");
+        }
+    }
+
+    public interface Stubborn {
+        @WorkflowMethod
+        String run(Order order);
+    }
+
+    /** Retries a failing call forever, swallowing everything, including the signal that ends a replay. */
+    public static class StubbornImpl implements Stubborn {
+        @Override
+        public String run(Order order) {
+            while (true) {
+                try {
+                    return Workflow.newActivityStub(Payments.class, ActivityOptions.defaults()).charge(order).chargeId();
+                } catch (Throwable swallowed) {
+                    // workflow bug
+                }
+            }
         }
     }
 
@@ -163,5 +184,17 @@ class WorkflowReplayerTest {
             String run();
         }
         assertThrows(IllegalArgumentException.class, () -> WorkflowDefinition.of(None.class, () -> () -> "x"));
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aWorkflowThatSwallowsThrowableAroundAnActivityCallStillReplaysToItsOneCommand() {
+        var stubborn = WorkflowDefinition.of(Stubborn.class, StubbornImpl::new);
+        var history = new H().started("run", "orders", H.json(ORDER)).workflowTaskScheduled().workflowTaskStarted().build();
+
+        var commands = WorkflowReplayer.replay(stubborn, history);
+
+        assertEquals(1, commands.size(), "the swallowed unwind must not add a second schedule command");
+        assertEquals("charge", ((Command.ScheduleActivityTask) commands.get(0)).activityType());
     }
 }
