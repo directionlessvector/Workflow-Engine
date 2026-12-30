@@ -178,9 +178,10 @@ public class ShardManager {
                 continue;
             }
             try {
+                long sent = nanos.getAsLong(); // before the acquire: the lease runs from the database's transaction start
                 var acquired = leases.acquire(shardId, owner, null);
                 if (acquired.isPresent()) {
-                    adopt(acquired.get());
+                    adopt(acquired.get(), sent);
                 }
             } catch (LeaseBusyException busy) {
                 // an in-flight write held the shard row past lock_timeout: the next pass tries again
@@ -190,12 +191,12 @@ public class ShardManager {
         }
     }
 
-    private void adopt(ShardLease lease) {
+    private void adopt(ShardLease lease, long sentNanos) {
         ShardContext context = ShardContext.of(lease);
         matching.loadShard(lease.shardId(), history.loadTransferTasks(lease.shardId()));
         timers.loadShard(lease.shardId(), history.loadTimers(lease.shardId()));
         owned.put(lease.shardId(), context);
-        renewer.track(lease);
+        renewer.track(lease, sentNanos);
         log.info("shard acquired shard_id={} range_id={} owner={}", lease.shardId(), lease.rangeId(), lease.ownerId());
     }
 

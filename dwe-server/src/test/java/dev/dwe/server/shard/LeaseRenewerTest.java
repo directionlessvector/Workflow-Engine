@@ -35,7 +35,7 @@ class LeaseRenewerTest extends DbTest {
         jdbc.update("UPDATE shards SET lease_expires_at = now() + interval '1 second' WHERE shard_id = 0");
 
         var renewer = renewer(leases::renew, true);
-        renewer.track(owned);
+        renewer.track(owned, now.get());
         renewer.tick();
 
         Boolean extended = jdbc.queryForObject(
@@ -53,7 +53,7 @@ class LeaseRenewerTest extends DbTest {
         leases.acquire(0, "owner-b", null).orElseThrow();
 
         var renewer = renewer(leases::renew, true);
-        renewer.track(owned);
+        renewer.track(owned, now.get());
         renewer.tick();
         renewer.tick();
 
@@ -65,7 +65,7 @@ class LeaseRenewerTest extends DbTest {
     @Test
     void theSelfFenceTripsAtTtlMinusAScaledSixthAfterTheLastRenewal() {
         var renewer = renewer(l -> true, true);
-        renewer.track(lease); // the acquire counts as the first renewal, sent at t=0
+        renewer.track(lease, now.get()); // the acquire counts as the first renewal, sent at t=0
 
         now.set(24 * SECOND);
         renewer.checkSelfFence();
@@ -88,7 +88,7 @@ class LeaseRenewerTest extends DbTest {
             now.set(10 * SECOND);
             return true;
         }, true);
-        renewer.track(lease);
+        renewer.track(lease, now.get());
         now.set(0);
         renewer.tick();
         assertEquals(10 * SECOND, now.get());
@@ -108,7 +108,7 @@ class LeaseRenewerTest extends DbTest {
         var renewer = renewer(l -> {
             throw new RuntimeException("database unreachable");
         }, true);
-        renewer.track(lease);
+        renewer.track(lease, now.get());
 
         now.set(10 * SECOND);
         renewer.tick();
@@ -125,7 +125,7 @@ class LeaseRenewerTest extends DbTest {
         var renewer = renewer(l -> {
             throw new RuntimeException("database unreachable");
         }, false);
-        renewer.track(lease);
+        renewer.track(lease, now.get());
 
         now.set(300 * SECOND);
         renewer.tick();
@@ -137,7 +137,7 @@ class LeaseRenewerTest extends DbTest {
     @Test
     void aSuccessfulRenewalResetsTheSelfFenceClock() {
         var renewer = renewer(l -> true, true);
-        renewer.track(lease);
+        renewer.track(lease, now.get());
         now.set(20 * SECOND);
         renewer.tick();
         now.set(40 * SECOND);
@@ -152,7 +152,7 @@ class LeaseRenewerTest extends DbTest {
         var leases = new ShardLeaseRepository(dataSource, Duration.ofSeconds(2), Duration.ofSeconds(2));
         var owned = leases.acquire(0, "owner-a", null).orElseThrow();
         var live = new LeaseRenewer(leases::renew, Duration.ofSeconds(2), Duration.ofMillis(100), true, System::nanoTime, lost::add);
-        live.track(owned);
+        live.track(owned, System.nanoTime());
         live.start();
         try {
             Thread.sleep(3_500); // longer than the 2 s ttl: only renewals keep the lease

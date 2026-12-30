@@ -171,4 +171,33 @@ class ShardManagerTest extends DbTest {
         assertEquals(Duration.ofSeconds(2), ShardManager.renewIntervalFor(null, Duration.ofSeconds(6)));
         assertEquals(Duration.ofMillis(250), ShardManager.renewIntervalFor(Duration.ofMillis(250), Duration.ofSeconds(30)));
     }
+
+    /** A load that takes 20 s of (fake) time, as a shard with a large backlog might. */
+    private final class SlowLoadMatching extends MatchingService {
+        @Override
+        public synchronized void loadShard(int shardId, java.util.Collection<dev.dwe.server.history.TransferTask> tasks) {
+            nanos.addAndGet(20 * SECOND);
+            super.loadShard(shardId, tasks);
+        }
+    }
+
+    @Test
+    void aSlowLoadDoesNotPushTheSelfFencePastTheLeaseExpiry() {
+        var s = new ShardManager(new ShardBootstrap(dataSource), leases, history, new SlowLoadMatching(),
+                new TimerProcessor(Clock.systemUTC(), Duration.ofSeconds(1)), false, 1, 1, TTL, Duration.ofHours(1),
+                Duration.ofHours(1), true, Duration.ofSeconds(1), nanos::get);
+        s.start(); // the acquire was sent at t=0; loading then took until t=20 s
+        assertEquals(Set.of(0), s.ownedShardIds());
+
+        nanos.set(24 * SECOND);
+        s.checkSelfFenceNow();
+        assertEquals(Set.of(0), s.ownedShardIds(), "inside the window");
+
+        nanos.set(25 * SECOND);
+        s.checkSelfFenceNow();
+
+        assertEquals(Set.of(), s.ownedShardIds(),
+                "the database extended the lease from t=0, so the fence is due at t=25 s, not 20 s later");
+        s.stop();
+    }
 }

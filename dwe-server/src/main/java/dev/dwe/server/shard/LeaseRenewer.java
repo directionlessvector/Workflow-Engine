@@ -67,9 +67,14 @@ public final class LeaseRenewer {
         this.onLost = onLost;
     }
 
-    /** Start renewing a lease just acquired. The acquire itself counts as the first renewal. */
-    public void track(ShardLease lease) {
-        tracked.put(lease.shardId(), new Tracked(lease, nanos.getAsLong()));
+    /**
+     * Start renewing a lease just acquired. {@code sentNanos} is the clock reading taken <em>before</em> the
+     * acquire was issued, not when this is called: the database's {@code now()} is the transaction start, so the
+     * lease runs from about then, and whatever the caller did in between (loading tasks and timers) must not
+     * push the self-fence past the expiry.
+     */
+    public void track(ShardLease lease, long sentNanos) {
+        tracked.put(lease.shardId(), new Tracked(lease, sentNanos));
     }
 
     public void untrack(int shardId) {
