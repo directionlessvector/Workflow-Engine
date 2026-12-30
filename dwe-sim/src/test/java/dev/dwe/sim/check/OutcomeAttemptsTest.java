@@ -121,4 +121,21 @@ class OutcomeAttemptsTest {
         assertThat(e.activities()).containsExactly(new ActivityRun(1, 1));
         assertThat(e.result()).isEqualTo("r1");
     }
+
+    @Test
+    void aLateAnswerCountsAsAFailedAttempt() {
+        var e = plan(act(3, Behavior.LATE, Behavior.LATE, Behavior.OK)).expected();
+        assertThat(e.completes()).isTrue();
+        assertThat(e.activities()).containsExactly(new ActivityRun(0, 3));
+        var exhausted = plan(act(2, Behavior.LATE, Behavior.LATE)).expected();
+        assertThat(exhausted.completes()).isFalse();
+        assertThat(exhausted.activities()).containsExactly(new ActivityRun(0, 2));
+    }
+
+    @Test
+    void aDuplicatedAnswerIsAnAcceptedFirstAnswer() {
+        var e = plan(act(3, Behavior.FAIL, Behavior.DUPLICATE, Behavior.OK)).expected();
+        assertThat(e.completes()).isTrue();
+        assertThat(e.activities()).containsExactly(new ActivityRun(0, 2));
+    }
 }

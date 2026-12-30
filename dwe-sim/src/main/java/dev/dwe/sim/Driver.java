@@ -67,7 +67,11 @@ public final class Driver {
     /** A slow worker answers only after the task's timeout, so its answer is late: refused as stale, or applied to a task already redelivered. */
     private record WtHandle(TaskToken token, List<Command> commands, java.time.Instant deadline, boolean slow) {}
 
-    private record ActHandle(TaskToken token, int index, Plan.Behavior behavior, java.time.Instant deadline) {}
+    /** {@code waitForNext}: a LATE worker that answers only once the next attempt of its activity is in flight (or the activity closed). */
+    private record ActHandle(TaskToken token, int index, Plan.Behavior behavior, java.time.Instant deadline, boolean waitForNext) {}
+
+    /** The second copy of an answer the engine already accepted: sent some steps later, and it must be refused. */
+    private record RepeatAnswer(TaskToken token, int index, int readyAtStep) {}
 
     private static final Duration WORKFLOW_TASK_TIMEOUT = Duration.ofSeconds(10); // dwe.workflow-task.timeout default
     private static final int SLOW_WORKER_PERCENT = 12;
@@ -88,6 +92,7 @@ public final class Driver {
     private final List<String> workflowIds = new ArrayList<>();
     private final List<WtHandle> workflowTasks = new ArrayList<>();
     private final List<ActHandle> activityTasks = new ArrayList<>();
+    private final List<RepeatAnswer> repeatAnswers = new ArrayList<>();
     private final Map<String, Integer> ops = new TreeMap<>();
     private final Map<String, Integer> rejected = new TreeMap<>();
     private final List<Violation> violations = new ArrayList<>();
@@ -131,6 +136,9 @@ public final class Driver {
                 violations.addAll(Invariants.singleLiveRun(liveRuns()));
             }
         }
+        if (quiescent) {
+            drainHeldAnswers();
+        }
         Snapshot snapshot = Snapshot.load(cluster.dataSource());
         List<Violation> all = new ArrayList<>(violations);
         all.addAll(Invariants.all(snapshot, expected));
@@ -164,7 +172,7 @@ public final class Driver {
     private void step() {
         int startW = started < options.workflows() ? 12 : 0;
         int answerWt = workflowTasks.isEmpty() ? 0 : 14;
-        int answerAct = activityTasks.isEmpty() ? 0 : 12;
+        int answerAct = activityTasks.isEmpty() && repeatAnswers.isEmpty() ? 0 : 12;
         int dup = started == 0 || duplicates >= Math.max(2, options.workflows() / 10) ? 0 : 2; // restarts spawn runs: bounded
         int total = startW + 14 + answerWt + 12 + answerAct + 8 + 8 + 2 + dup;
         int x = rnd.nextInt(total);
@@ -268,22 +276,109 @@ public final class Driver {
             return;
         }
         java.time.Instant polledAt = cluster.server(0).clock().instant();
-        activityTasks.add(new ActHandle(token, index, behavior, polledAt.plusSeconds(plan == null ? 10 : plan.steps().get(index).startToCloseSeconds())));
+        activityTasks.add(new ActHandle(token, index, behavior, polledAt.plusSeconds(plan == null ? 10 : plan.steps().get(index).startToCloseSeconds()),
+                behavior == Plan.Behavior.LATE && rnd.nextInt(100) < 60));
         log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " " + behavior);
     }
 
     private void answerActivityTask() {
-        ActHandle h = activityTasks.remove(rnd.nextInt(activityTasks.size()));
+        java.time.Instant now = cluster.server(0).clock().instant();
+        // Eligible: an in-time answer at any time; a LATE one only once its deadline has passed AND the timeout timer has
+        // acted on the attempt; the repeat of an accepted answer once its delay is over.
+        List<Object> eligible = new ArrayList<>();
+        for (ActHandle h : activityTasks) {
+            if (h.behavior() != Plan.Behavior.LATE || (now.isAfter(h.deadline()) && attemptOver(h.token()) && (!h.waitForNext() || nextAttemptReached(h.token())))) {
+                eligible.add(h);
+            }
+        }
+        for (RepeatAnswer r : repeatAnswers) {
+            if (steps >= r.readyAtStep()) {
+                eligible.add(r);
+            }
+        }
+        if (eligible.isEmpty()) {
+            log("ANSWER_ACT", "none eligible");
+            return;
+        }
+        Object picked = eligible.get(rnd.nextInt(eligible.size()));
+        if (picked instanceof RepeatAnswer r) {
+            repeatAnswers.remove(r);
+            sendMustBeRefused(r.token(), r.index(), true, "ANSWER_DUP", "a repeated answer");
+            return;
+        }
+        ActHandle h = (ActHandle) picked;
+        activityTasks.remove(h);
+        if (h.behavior() == Plan.Behavior.LATE) {
+            boolean next = isStartedAtAnotherAttempt(h.token());
+            sendMustBeRefused(h.token(), h.index(), rnd.nextBoolean(), next ? "ANSWER_LATE_VS_NEXT" : "ANSWER_LATE", "a late answer");
+            return;
+        }
         var workflows = cluster.ownerOf(h.token().workflowId()).workflows();
         try {
-            if (h.behavior() == Plan.Behavior.OK) {
-                workflows.completeActivityTask(new RespondActivityTaskCompletedRequest(h.token(), TextNode.valueOf("r" + h.index())));
-            } else {
+            if (h.behavior() == Plan.Behavior.FAIL) {
                 workflows.failActivityTask(new RespondActivityTaskFailedRequest(h.token(), new Failure("SimFailure", "planned", "")));
+            } else {
+                workflows.completeActivityTask(new RespondActivityTaskCompletedRequest(h.token(), TextNode.valueOf("r" + h.index())));
             }
             log("ANSWER_ACT", describe(h.token()) + " " + h.behavior() + " accepted");
+            if (h.behavior() == Plan.Behavior.DUPLICATE) {
+                repeatAnswers.add(new RepeatAnswer(h.token(), h.index(), steps + 1 + rnd.nextInt(40)));
+            }
         } catch (RuntimeException e) {
             refused("activity", h.token(), e, "ANSWER_ACT");
+        }
+    }
+
+    /** Sends an answer the engine must refuse as stale. Accepted is a violation (STALE); any other exception is a SIM finding. */
+    private void sendMustBeRefused(TaskToken token, int index, boolean complete, String op, String what) {
+        var workflows = cluster.ownerOf(token.workflowId()).workflows();
+        try {
+            if (complete) {
+                workflows.completeActivityTask(new RespondActivityTaskCompletedRequest(token, TextNode.valueOf("r" + index)));
+            } else {
+                workflows.failActivityTask(new RespondActivityTaskFailedRequest(token, new Failure("SimFailure", "late", "")));
+            }
+            violations.add(new Violation("STALE", token.workflowId(), token.runId(),
+                    what + " for " + describe(token) + " was ACCEPTED by the engine"));
+            log(op, describe(token) + " ACCEPTED");
+        } catch (RuntimeException e) {
+            refused("activity", token, e, op);
+        }
+    }
+
+    /** True once the engine no longer has this attempt in flight: its timeout fired, or the activity closed. */
+    private boolean attemptOver(TaskToken token) {
+        int[] row = activityRow(token);
+        return row == null || row[0] != dev.dwe.server.history.ActivityRow.STARTED || row[1] != token.attempt();
+    }
+
+    /** The next attempt of this activity is in flight, or there will be no next attempt. */
+    private boolean nextAttemptReached(TaskToken token) {
+        int[] row = activityRow(token);
+        return row == null || row[0] == dev.dwe.server.history.ActivityRow.CLOSED || isStartedAtAnotherAttempt(token);
+    }
+
+    private boolean isStartedAtAnotherAttempt(TaskToken token) {
+        int[] row = activityRow(token);
+        return row != null && row[0] == dev.dwe.server.history.ActivityRow.STARTED && row[1] != token.attempt();
+    }
+
+    private int[] activityRow(TaskToken token) {
+        var rows = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).query(
+                "SELECT state, attempt FROM activity_state WHERE shard_id = ? AND workflow_id = ? AND run_id = ? AND scheduled_event_id = ?",
+                (rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)}, token.shardId(), token.workflowId(), token.runId(), token.scheduledEventId());
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** After quiescence every answer still held is for a closed run: send them all, each must be refused. */
+    private void drainHeldAnswers() {
+        for (ActHandle h : List.copyOf(activityTasks)) {
+            activityTasks.remove(h);
+            sendMustBeRefused(h.token(), h.index(), true, "ANSWER_DRAIN", "an answer after the run closed");
+        }
+        for (RepeatAnswer r : List.copyOf(repeatAnswers)) {
+            repeatAnswers.remove(r);
+            sendMustBeRefused(r.token(), r.index(), true, "ANSWER_DUP", "a repeated answer");
         }
     }
 
@@ -294,6 +389,9 @@ public final class Driver {
         // only a planned HANG times out. A slow workflow-task worker (about 12%) answers only after the timeout; that answer is refused as stale and the task is redelivered.
         java.time.Instant now = cluster.server(0).clock().instant();
         for (ActHandle h : activityTasks) {
+            if (h.behavior() == Plan.Behavior.LATE) {
+                continue; // a late worker is meant to miss its deadline
+            }
             Duration room = Duration.between(now, h.deadline()).minusMillis(1);
             if (room.compareTo(d) < 0) {
                 d = room;

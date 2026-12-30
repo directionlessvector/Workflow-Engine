@@ -11,7 +11,12 @@ import java.util.Random;
  */
 public record Plan(List<Step> steps) {
 
-    public enum Behavior { OK, FAIL, HANG }
+    /**
+     * OK: answers in time. FAIL: reports a failure. HANG: never answers. LATE: answers only after the deadline AND after
+     * the timeout timer has fired, so the answer must be refused as stale and the attempt counts as failed.
+     * DUPLICATE: answers in time, then sends the same answer again later; the second must be refused.
+     */
+    public enum Behavior { OK, FAIL, HANG, LATE, DUPLICATE }
 
     public record Step(boolean sleep, int seconds, int maxAttempts, int startToCloseSeconds, List<Behavior> behaviors) {}
 
@@ -27,7 +32,7 @@ public record Plan(List<Step> steps) {
             List<Behavior> behaviors = new ArrayList<>();
             for (int a = 0; a < attempts; a++) {
                 int x = r.nextInt(100);
-                behaviors.add(x < 60 ? Behavior.OK : x < 85 ? Behavior.FAIL : Behavior.HANG);
+                behaviors.add(x < 50 ? Behavior.OK : x < 70 ? Behavior.FAIL : x < 78 ? Behavior.HANG : x < 90 ? Behavior.LATE : Behavior.DUPLICATE);
             }
             steps.add(new Step(false, 0, attempts, 10, behaviors));
         }
@@ -55,10 +60,15 @@ public record Plan(List<Step> steps) {
             if (s.sleep()) {
                 continue;
             }
-            int firstOk = s.behaviors().indexOf(Behavior.OK);
+            int firstOk = -1; // the first attempt whose answer is accepted: OK, or DUPLICATE (whose second answer is the refused one)
+            for (int a = 0; a < s.behaviors().size() && firstOk < 0; a++) {
+                if (s.behaviors().get(a) == Behavior.OK || s.behaviors().get(a) == Behavior.DUPLICATE) {
+                    firstOk = a;
+                }
+            }
             if (firstOk < 0) {
                 ran.add(new Expected.ActivityRun(i, s.maxAttempts()));
-                return Expected.failed(ran); // every attempt fails or hangs: the policy is exhausted, and nothing after runs
+                return Expected.failed(ran); // every attempt fails, hangs or answers late: the policy is exhausted, and nothing after runs
             }
             ran.add(new Expected.ActivityRun(i, firstOk + 1));
             results.add("r" + i);
