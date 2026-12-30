@@ -10,7 +10,8 @@ S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now check
 
 ## S2b progress (resume here if stopped)
 - Part 1 done: I4 matches an activity timer to its activity by `started_event_id` (TimerRow has startedEventId, attempt); 15 fault-free seeds clean.
-- Order left: ADR note on late answers (Part 2), I5 + RecordingHistoryStore (Part 3), six faults one commit each (Part 4), 30-seed fault run, review, matrix, full suite.
+- Part 2 done: note under ADR-018 (late answer accepted before the timer; why safe; what workers must not assume).
+- Order left: I5 + RecordingHistoryStore (Part 3), six faults one commit each (Part 4), 30-seed fault run, review, matrix, full suite.
 
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.

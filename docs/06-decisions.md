@@ -504,6 +504,16 @@ duplicate side effect stays possible; the downstream must honour the key. The st
 built in checkpoint B; checkpoint A (SDK) only fixes the wire shape (`TaskToken.attempt`,
 `PollActivityTaskResponse.idempotencyKey/attempt`, the two `...Failed` requests).
 
+**Note (2026-12-30, S2b): an answer past its deadline but before the timer fires is accepted.** The deadline is not checked anywhere; only the timer's firing changes the
+activity row, and `requireAttempt` compares state and attempt, never the clock. So a worker that answers 11 s into a 10 s start-to-close, before the timeout timer has run, completes the
+activity (and the completion cancels the timer); after the timer fired, the same answer is refused with `STALE_TASK`, and an answer for an earlier attempt is refused even while the next
+attempt is in flight. Pinned by `AnswerAfterDeadlineTest` (characterised, unchanged).
+*Why it is safe:* the answer is applied only if the row is still `(STARTED, this attempt)`, and the update is a compare-and-set on exactly that, so exactly one of {this answer, the
+timeout} wins and the loser is refused; the work was done once by this attempt and nothing else can close the activity afterwards.
+*What a worker must not assume:* that `startToClose` is a hard deadline for its answer (it is "the server will give up after about this long", the answer may still win), that an answer
+which returned success means no timer fired (it means the timer did not fire first), or that a refusal means its side effect did not happen (it may have; the key is for the downstream to deduplicate).
+No code change; a hard deadline would make acceptance depend on the server's clock, which is the skew question ADR-030 will address for event times.
+
 ---
 
 ## ADR-019 — Replay is an event loop over workflow tasks; time and determinism come from the log
