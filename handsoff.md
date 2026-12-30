@@ -3,10 +3,10 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (checkpoint C built: Phase 2 exit criteria pass end to end; waiting for your review before Phase 3)
+**Last updated:** 2026-12-30 (Phase 2 complete; README and `docs/08` brought up to date in `d033ff7`; waiting for your review before Phase 3)
 
 ## What we are doing
-Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
+Phase 2 (determinism detection, retries, timers, workflow-task failure), now complete. Plan:
 `docs/superpowers/plans/2026-12-29-phase-2.md`. Three checkpoints, stop for review after each.
 **Now: checkpoints A, B and C are built. Phase 2 is complete; Phase 3 has not been started.**
 
@@ -14,11 +14,12 @@ Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
 - Just finished: `dwe-server` (`ActivityService`, `WorkflowService`, `TimerService`, `TimerProcessor`,
   `HistoryStore.change`/`StateExtras`, V2 migration), SDK worker failure reporting, `Activity` API.
 - Just finished: `dwe-examples` (`scenario/`, `WorkerMain --broken`), `E2eHarness` (restartable server), `Phase2ExitTest`.
+- Docs: `README.md` and `docs/08-interview-notes.md` match the tests (pitch has only proven claims; marker answer says SDK and command-applier tests only; Kafka and AWS still planned).
 - Next: nothing until the user decides; Phase 3 (sharding, leases, fencing) is the next phase.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
-- Checkpoint A (`0ad9fc0`), numbers-by-value fix (`5d54641`), checkpoint B (this commit).
+- Checkpoint A (`0ad9fc0`), numbers-by-value fix (`5d54641`), checkpoint B (`11e2288`), its fixes (`c54febc`, `650490c`), checkpoint C (`bd56e14`).
 - Three checkpoint B bugs fixed with red-first tests (workflow-task attempt in the token, lost retry timer on
   conflict, task requeued if the start write fails); fencing audit clean.
 - Review of 5d54641..HEAD: livelock fixed with one pending workflow task per run (ADR-021), stale timeout timers
@@ -30,7 +31,7 @@ Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
 ## Not done / open
 - Known and not fixed: an event landing between `completeWorkflowTask`'s in-flight check and its append drops the
   worker's answer and costs about 11 s (task timeout plus backoff). Pinned by `EventLandsDuringCompletionTest`.
-- Not proven end to end: schedule-to-start expiry, `sideEffect` markers (service and SDK level only).
+- Not proven end to end: schedule-to-start expiry, `sideEffect` markers (SDK tests and the server command applier only; no real server and worker run).
 - Deferred review findings: (4) stale outbox rows are never deleted, (7) activity retry write has no execution-row CAS.
   Reasons are in the last 07 entry.
 - Heartbeats, activity cancel, per-task deadline for non-blocking loops.
