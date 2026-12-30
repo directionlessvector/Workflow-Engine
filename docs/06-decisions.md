@@ -565,12 +565,58 @@ deadline in the worker is future work. One thread leaks per swallowing workflow 
 - *Retry the workflow task in the worker.* Dies with the worker, which is the case being recovered.
 
 **Consequence.**
-- One workflow task is pending per run. If an activity completes or a timer fires while a task is
-  failing, the server schedules a second task; coalescing is not built. The sample workflows are
-  sequential, so no test reaches this.
+- ~~If an activity completes or a timer fires while a task is failing, the server schedules a second
+  task.~~ Wrong, and worse than "not coalesced": it livelocked the run (the review found it). Fixed
+  by ADR-021.
 - A worker stuck in an infinite loop that never blocks holds its task until the timeout fires, then
   the task is retried by another worker with the same result. Detecting it needs a per-task deadline
   in the worker (not built).
 - The task timeout (10 s) is not extended while the worker is still replaying; a very long replay
   would time out. Heartbeats for workflow tasks are future work.
+
+---
+
+## ADR-021 — At most one pending workflow task per run
+
+**Context.** Review of checkpoint B found a livelock. An activity completion or a firing timer always
+appended its event and scheduled a workflow task. If a task was failing or in flight at that moment, a
+second task existed. Staleness was judged by "the last history event is this task's Started/Failed
+event", which the new event had falsified, so every answer to the first task was refused as stale, its
+timeout fired, and the run retried forever with no progress (invariant 6 turned against itself).
+
+**Decision.**
+- A task is **pending** from its `WorkflowTaskScheduled` until its `WorkflowTaskCompleted`; failures
+  and timeouts do not end it. A run has at most one. `HistoryStore.workflowTaskStatus` reads this from the
+  latest Scheduled/Started/Completed events (no new column, no migration).
+- An event that wakes the workflow (activity outcome, user timer, schedule-to-start timeout) is appended
+  and schedules a task **only if none is pending** (`WorkflowTaskScheduling.scheduleUnlessPending`).
+- On `WorkflowTaskCompleted`, if events arrived after the task's `Started` event (excluding the
+  task's own first `WorkflowTaskFailed/TimedOut` record) and the commands do not close the run, the same
+  transaction appends `WorkflowTaskScheduled` and its outbox row. The successor therefore sees what the
+  answering worker did not.
+- "Is this the task in flight" is: it is the pending task, it has a Started event, and the token's
+  attempt equals `wt_failures + 1`. It no longer looks at the last event, so events appended meanwhile do
+  not make a live task look stale. Delivery uses the same pending test and retries on a conflicting
+  append instead of calling it stale, because a conflict can now be a legitimate arrival.
+- A workflow-task timeout timer is honoured only if its scheduled event id is the pending, started
+  task and its attempt is `wt_failures + 1`; any other is discarded.
+
+**Why this is safe for replay.** The SDK applies the effects that precede each `WorkflowTaskStarted`
+(ADR-019). An event that arrived after Started and before `WorkflowTaskCompleted` is applied at the
+successor's round, which is exactly when the worker first sees it, so live execution and replay agree.
+
+**Rejected.**
+- *Make `inFlight` tolerate later events and keep scheduling a task per event.* Several tasks race for one
+  history; the second answer is stale by construction, so it wastes a round trip per event and amplifies
+  retries under load.
+- *Reject the completion when events arrived (Temporal's approach), forcing the worker to replay.* Costs
+  a failed round trip and a worker retry for the common case; scheduling the successor in the completion
+  transaction needs neither.
+- *A `pending_wt` column on `workflow_executions`.* Cheaper to read, but a second copy of a fact the
+  history already holds, and a migration to keep in step. The query is three index-ordered rows.
+
+**Consequence.** No §1 invariant changes. Invariant 3 is preserved: the successor's Scheduled event and
+outbox row are in the completion's transaction. Workflow-task timeout timers are cancelled by
+(kind, scheduled event id); a leftover is now harmless instead of corrupting the failure count.
+Cost: one extra indexed read per waking event.
 

@@ -2,7 +2,9 @@ package dev.dwe.server.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 
@@ -62,5 +64,31 @@ class PollAndRetryFailureTest extends ServiceTest {
         assertThrows(IllegalStateException.class, () -> service.pollActivityTask(POLL));
 
         assertEquals(1, pollActivity().attempt(), "the activity was not lost with the failed poll");
+    }
+
+    @Test
+    void aRetryDeliveryWhoseLaterStepFailsAfterCommitIsNotRequeuedOrDeliveredTwice() throws Exception {
+        failTask(pollWorkflow());
+        advance(Duration.ofSeconds(1)); // the retry is in matching
+        // The start commits (a timeout timer is armed), then reading the history for the response fails.
+        doThrow(new IllegalStateException("database unavailable")).doCallRealMethod()
+                .when(store).readHistory(anyInt(), any(), any());
+
+        assertThrows(IllegalStateException.class, () -> service.pollWorkflowTask(POLL));
+
+        assertTrue(service.pollWorkflowTask(POLL).isEmpty(), "the committed delivery must not be handed out a second time");
+        assertEquals(1, count("SELECT count(*) FROM timer_tasks WHERE kind = 4"), "and must not arm a second timeout timer");
+    }
+
+    @Test
+    void aLostRaceWhileRecordingAnInvalidCommandFailureIsAStaleTaskNotAServerError() throws Exception {
+        var task = pollWorkflow();
+        doAnswer(call -> {
+            jdbc.update("UPDATE workflow_executions SET next_event_id = next_event_id + 1");
+            return call.callRealMethod();
+        }).doCallRealMethod().when(store).append(any(), any());
+
+        assertThrows(StaleTaskException.class,
+                () -> completeWorkflow(task, new dev.dwe.common.command.Command.CancelTimer("t")));
     }
 }

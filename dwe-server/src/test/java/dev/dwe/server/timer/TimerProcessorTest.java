@@ -150,4 +150,30 @@ class TimerProcessorTest {
             real.stop();
         }
     }
+
+    @Test
+    void anErrorFromAHandlerDoesNotKillTheDispatcherAndTheTimerIsRetried() throws Exception {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var done = new CountDownLatch(1);
+        var real = new TimerProcessor(java.time.Clock.systemUTC(), Duration.ofMillis(50));
+        real.setHandler(t -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new AssertionError("an Error, not an Exception");
+            }
+            done.countDown();
+        });
+        real.start();
+        try {
+            real.schedule(timer(1, Instant.now()));
+            assertTrue(done.await(5, TimeUnit.SECONDS), "the dispatcher survived the Error and retried the timer");
+            real.schedule(timer(2, Instant.now()));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (attempts.get() < 3 && System.nanoTime() < until) {
+                Thread.sleep(10);
+            }
+        } finally {
+            real.stop();
+        }
+        assertEquals(3, attempts.get(), "and it still fires timers scheduled after the Error");
+    }
 }

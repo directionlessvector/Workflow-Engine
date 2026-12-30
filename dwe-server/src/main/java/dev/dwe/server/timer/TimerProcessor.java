@@ -75,7 +75,7 @@ public class TimerProcessor {
             try {
                 handler.accept(due.task());
                 handled++;
-            } catch (RuntimeException e) {
+            } catch (Throwable e) { // an Error (a failed assertion, a linkage error) must not end the dispatcher either
                 LOG.log(System.Logger.Level.WARNING, "timer " + due.taskId() + " failed, retrying in " + retryDelay + ": " + e);
                 synchronized (this) {
                     Instant retryAt = clock.instant().plus(retryDelay);

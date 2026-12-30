@@ -407,6 +407,43 @@ public final class HistoryStore {
         }
     }
 
+    /**
+     * The latest workflow task of the run. Only Scheduled, Started and Completed events are looked at, in
+     * order, so at most the three newest can matter: Completed and Started (if any) follow the Scheduled one.
+     */
+    public WorkflowTaskStatus workflowTaskStatus(int shardId, String workflowId, UUID runId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT event_id, event_type FROM history_events"
+                        + " WHERE shard_id = ? AND workflow_id = ? AND run_id = ? AND event_type IN (?, ?, ?)"
+                        + " ORDER BY event_id DESC LIMIT 3")) {
+            ps.setInt(1, shardId);
+            ps.setString(2, workflowId);
+            ps.setObject(3, runId);
+            ps.setShort(4, dev.dwe.common.event.EventType.WORKFLOW_TASK_SCHEDULED.code());
+            ps.setShort(5, dev.dwe.common.event.EventType.WORKFLOW_TASK_STARTED.code());
+            ps.setShort(6, dev.dwe.common.event.EventType.WORKFLOW_TASK_COMPLETED.code());
+            long scheduled = -1;
+            long started = -1;
+            boolean completed = false;
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    short type = rs.getShort(2);
+                    if (type == dev.dwe.common.event.EventType.WORKFLOW_TASK_SCHEDULED.code()) {
+                        scheduled = rs.getLong(1);
+                        break;
+                    } else if (type == dev.dwe.common.event.EventType.WORKFLOW_TASK_STARTED.code()) {
+                        started = rs.getLong(1);
+                    } else {
+                        completed = true;
+                    }
+                }
+            }
+            return new WorkflowTaskStatus(scheduled, started, completed);
+        } catch (SQLException e) {
+            throw new DatabaseException("load workflow task status failed", e);
+        }
+    }
+
     public Optional<ExecutionState> loadExecution(int shardId, String workflowId, UUID runId) {
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT workflow_type, task_queue, state, next_event_id, wt_failures"

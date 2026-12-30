@@ -170,4 +170,25 @@ class WorkflowTaskFailureTest extends ServiceTest {
         assertEquals(1, wtFailures(), "a refused answer must not move the failure count");
         assertEquals(1, count("SELECT count(*) FROM timer_tasks WHERE kind = 7"), "or disturb the retry timer");
     }
+
+    @Test
+    void aLeftoverTimeoutTimerOfAnEarlierDeliveryIsIgnored() throws Exception {
+        var first = pollWorkflow(); // delivery 1, timeout timer T1 (attempt 1) armed
+        var leftover = jdbc.queryForMap("SELECT * FROM timer_tasks WHERE kind = 4");
+        service.failWorkflowTask(new dev.dwe.common.api.RespondWorkflowTaskFailedRequest(
+                first.taskToken(), new dev.dwe.common.Failure("E", "boom", "")));
+        advance(Duration.ofSeconds(1));
+        var second = pollWorkflow(); // delivery 2, its own timeout timer, wt_failures = 1
+        // A copy of T1 survives somewhere (a cancel that missed it): it must not time out delivery 2.
+        jdbc.update("INSERT INTO timer_tasks (shard_id, task_id, fire_at, workflow_id, run_id, kind, started_event_id, attempt)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", leftover.get("shard_id"), leftover.get("task_id"), leftover.get("fire_at"),
+                leftover.get("workflow_id"), leftover.get("run_id"), leftover.get("kind"), leftover.get("started_event_id"),
+                leftover.get("attempt"));
+
+        advance(Duration.ofSeconds(9)); // T1 is due now; delivery 2's own timer is not
+
+        assertEquals(1, count("SELECT wt_failures FROM workflow_executions"), "the stale timer must not count as a failure");
+        assertEquals(1, count("SELECT count(*) FROM timer_tasks WHERE kind = 4"), "only delivery 2's own timer is left");
+        completeWorkflow(second); // delivery 2 is still the one in flight
+    }
 }

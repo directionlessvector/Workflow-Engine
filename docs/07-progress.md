@@ -110,6 +110,28 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 2, checkpoint B: review findings fixed (ADR-021)
+
+A fresh reviewer read `5d54641..HEAD` and found eight things. Status of each, red first (a failing test
+before the change, for the reason given) and green after:
+
+| # | Finding | Status |
+|---|---|---|
+| 1 | **Critical.** A completion or timer firing during a failing or in-flight workflow task scheduled a second task; every answer was then stale and the run livelocked. | **Fixed (ADR-021).** Red: a second `WorkflowTaskScheduled` appeared ("expected 2 but was 3") for an event during backoff and one during flight, and the run could not finish. Green: `OnePendingWorkflowTaskTest` (5 tests, through the service API only; two activities in one batch). Mutants "always schedule a successor", "drop the failure-record correction" and "schedule although the run closed" were each killed. |
+| 2 | `fireWorkflowTaskTimeout` did not check the timer belonged to the delivery in flight. | **Fixed.** Red: a leftover attempt-1 timer made `wt_failures` 2 ("expected 1 but was 2"). Green: `aLeftoverTimeoutTimerOfAnEarlierDeliveryIsIgnored`. Setup copies the real timer row back in (a cancel that missed), which is raw SQL because no API path can leave one behind. |
+| 3 | A retry delivery whose later step threw after commit was requeued and handed out twice, arming a second timeout timer. | **Fixed.** Red: the second poll delivered it again. Green: `aRetryDeliveryWhoseLaterStepFailsAfterCommit...`. Requeue now happens only when the start write threw (workflow and activity polls). A delivery lost after commit is recovered by its persisted timeout timer. |
+| 4 | Stale outbox rows are never deleted on the "stale, drop" paths, so they accumulate and reload at shard start. | **Deferred.** Not a correctness bug: a stale row is rejected the same way every time, and ADR-021's pending test makes a leftover workflow row harmless where the review feared it was read as a retry. The delete needs a fenced `change` per drop and a test per path; it belongs with the outbox sweeper, not here. |
+| 5 | `recordFailure`'s `HistoryConflictException` in the invalid-command path surfaced as a 500. | **Fixed.** Red: `HistoryConflictException` escaped. Green: `aLostRaceWhileRecordingAnInvalidCommandFailure...` (a real conflict, injected by the spy running one raw `UPDATE` then the real method). |
+| 6 | `TimerProcessor` caught only `RuntimeException`, so an `Error` silently ended the dispatcher. | **Fixed.** Red: after a handler threw `AssertionError`, nothing fired again. Green: `anErrorFromAHandlerDoesNotKillTheDispatcher...` (real dispatcher thread). Retried after the retry delay, logged at WARN. |
+| 7 | The activity retry transition and timer are written without the execution-row CAS, so a retry timer can be created for a run that closed meanwhile. | **Deferred.** The activity row's own CAS and the fence still apply; the stray timer is discarded when it fires ("run is closed"). Adding the CAS would make every retry conflict with every concurrent append for no gain in correctness. |
+| 8 | Missing tests: events during backoff, post-commit failure, artificial conflict setup. | **Addressed** by the tests under 1, 3 and 5. The conflict setup is still a raw `UPDATE` through the spy; every other outcome is decided by the real database. |
+
+Also: ADR-020's "Known limitation: no coalescing" was wrong (it was a livelock, not a missed
+optimisation) and is struck through with a pointer to ADR-021. No schema change, no §1 change.
+
+Verified: `./gradlew clean test`: 323 tests, 0 failures, 0 skipped (common 87, server 158, sdk 74, examples 4). New: `OnePendingWorkflowTaskTest` 5,
+`WorkflowTaskFailureTest` +1, `PollAndRetryFailureTest` +2, `TimerProcessorTest` +1.
+
 ## 2026-12-30 — Phase 2, checkpoint B fixes: three bugs and the fencing audit
 
 Found by reading checkpoint B, reproduced first (6 red tests), then fixed:

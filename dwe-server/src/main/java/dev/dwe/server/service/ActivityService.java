@@ -34,6 +34,7 @@ import dev.dwe.server.timer.TimerProcessor;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -106,13 +107,7 @@ public class ActivityService {
                 return Optional.empty();
             }
             TransferTask task = polled.get();
-            Optional<PollActivityTaskResponse> response;
-            try {
-                response = start(task, request.workerId());
-            } catch (RuntimeException e) {
-                matching.push(task); // it left matching before its start was written: do not lose it with this poll
-                throw e;
-            }
+            Optional<PollActivityTaskResponse> response = start(task, request.workerId());
             if (response.isPresent()) {
                 return response;
             }
@@ -138,12 +133,17 @@ public class ActivityService {
                 .withNewTimers(new NewTimer(TimerTask.ACTIVITY_START_TO_CLOSE,
                         now.plus(scheduled.timeouts().startToClose()), task.scheduledEventId(), attempt))
                 .withCancelTimers(new TimerSelector(TimerTask.ACTIVITY_SCHEDULE_TO_START, task.scheduledEventId()));
+        ChangeResult written;
         try {
-            push(history.change(shard, new StateChange(
-                    task.workflowId(), task.runId(), null, List.of(), List.of(task.taskId()), extras)));
+            written = history.change(shard, new StateChange(
+                    task.workflowId(), task.runId(), null, List.of(), List.of(task.taskId()), extras));
         } catch (ActivityConflictException lost) {
             return Optional.empty();
+        } catch (RuntimeException e) {
+            matching.push(task); // it left matching before its start was written: do not lose it with this poll
+            throw e;
         }
+        push(written);
         return Optional.of(new PollActivityTaskResponse(
                 new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId(), attempt),
                 scheduled.activityType(), scheduled.input(),
@@ -164,12 +164,12 @@ public class ActivityService {
             }
             long next = state.nextEventId();
             Instant now = clock.instant();
+            List<Event> events = new ArrayList<>(List.of(startedEvent(next, row, token),
+                    new Event.ActivityTaskCompleted(next + 1, now, token.scheduledEventId(), request.result())));
+            List<NewTransferTask> tasks = new ArrayList<>();
+            WorkflowTaskScheduling.scheduleUnlessPending(history, state, now, next, events, tasks);
             try {
-                push(history.append(shard, new AppendRequest(token.workflowId(), token.runId(), next,
-                        List.of(startedEvent(next, row, token),
-                                new Event.ActivityTaskCompleted(next + 1, now, token.scheduledEventId(), request.result()),
-                                new Event.WorkflowTaskScheduled(next + 2, now, state.taskQueue())),
-                        List.of(new NewTransferTask(TransferTask.WORKFLOW, next + 2, state.taskQueue())), List.of(), null,
+                push(history.append(shard, new AppendRequest(token.workflowId(), token.runId(), next, events, tasks, List.of(), null,
                         StateExtras.none()
                                 .withTransitions(close(token))
                                 .withCancelTimers(new TimerSelector(TimerTask.ACTIVITY_START_TO_CLOSE, token.scheduledEventId())))));
@@ -248,12 +248,11 @@ public class ActivityService {
                     Event outcome = failure != null
                             ? new Event.ActivityTaskFailed(next + 1, now, scheduledEventId, failure)
                             : new Event.ActivityTaskTimedOut(next + 1, now, scheduledEventId, TimeoutType.START_TO_CLOSE);
-                    push(history.append(shard, new AppendRequest(workflowId, runId, next,
-                            List.of(new Event.ActivityTaskStarted(next, row.startedAt(), scheduledEventId, attempt,
-                                            row.workerId() == null ? "unknown" : row.workerId()),
-                                    outcome,
-                                    new Event.WorkflowTaskScheduled(next + 2, now, state.taskQueue())),
-                            List.of(new NewTransferTask(TransferTask.WORKFLOW, next + 2, state.taskQueue())), List.of(), null,
+                    List<Event> events = new ArrayList<>(List.of(new Event.ActivityTaskStarted(next, row.startedAt(),
+                            scheduledEventId, attempt, row.workerId() == null ? "unknown" : row.workerId()), outcome));
+                    List<NewTransferTask> tasks = new ArrayList<>();
+                    WorkflowTaskScheduling.scheduleUnlessPending(history, state, now, next, events, tasks);
+                    push(history.append(shard, new AppendRequest(workflowId, runId, next, events, tasks, List.of(), null,
                             timersOut.withTransitions(new ActivityTransition(scheduledEventId, ActivityRow.STARTED, attempt,
                                     ActivityRow.CLOSED, attempt, null, null)))));
                 }
@@ -293,11 +292,12 @@ public class ActivityService {
             }
             long next = state.get().nextEventId();
             Instant now = clock.instant();
+            List<Event> events = new ArrayList<>(List.of(
+                    new Event.ActivityTaskTimedOut(next, now, timer.startedEventId(), TimeoutType.SCHEDULE_TO_START)));
+            List<NewTransferTask> tasks = new ArrayList<>();
+            WorkflowTaskScheduling.scheduleUnlessPending(history, state.get(), now, next, events, tasks);
             try {
-                push(history.append(shard, new AppendRequest(timer.workflowId(), timer.runId(), next,
-                        List.of(new Event.ActivityTaskTimedOut(next, now, timer.startedEventId(), TimeoutType.SCHEDULE_TO_START),
-                                new Event.WorkflowTaskScheduled(next + 1, now, state.get().taskQueue())),
-                        List.of(new NewTransferTask(TransferTask.WORKFLOW, next + 1, state.get().taskQueue())), List.of(), null,
+                push(history.append(shard, new AppendRequest(timer.workflowId(), timer.runId(), next, events, tasks, List.of(), null,
                         StateExtras.none()
                                 .withTransitions(new ActivityTransition(timer.startedEventId(), ActivityRow.SCHEDULED,
                                         timer.attempt(), ActivityRow.CLOSED, timer.attempt(), null, null))
