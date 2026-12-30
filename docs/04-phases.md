@@ -200,7 +200,7 @@ executions; see `07-progress.md`). Exit 3 is met in its amended scan form (ADR-0
 
 **Exit criteria.**
 1. 10,000 workflows under random kills: every run reaches a terminal state exactly
-   once, every effect observed exactly once per key, every history is a valid state
+   once, every effect carries one stable key per scheduled activity (repeat deliveries are the same key, none without a schedule; ADR-029), every history is a valid state
    machine.
 2. A deliberately introduced bug is caught by the harness and reproduces from its seed
    on demand. Record the seed in the test.
