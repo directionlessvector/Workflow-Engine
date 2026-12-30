@@ -250,6 +250,14 @@ final class E2eHarness implements AutoCloseable {
         }
     }
 
+    /** An open transaction that has run {@code lockingSql} (a {@code SELECT ... FOR UPDATE}); closing it releases the lock. */
+    Connection holdLock(String lockingSql) throws SQLException {
+        Connection c = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        c.setAutoCommit(false);
+        c.createStatement().execute(lockingSql);
+        return c;
+    }
+
     static void await(BooleanSupplier condition, Duration timeout, String what) throws InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (!condition.getAsBoolean()) {
