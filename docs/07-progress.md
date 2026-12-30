@@ -114,6 +114,48 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 4 checkpoint S1: wall-clock removal, seeded driver, checkers, planted bugs
+
+Built:
+- **No wall-clock dependence** (ADR-028 amendment, `81acaf6`): `Ticker` (virtual nanos) in `ShardManager`, lease TTL 3650d and takeover only through `SimCluster.expireLease`, scan age 0 with `created_at <= now() - age`, empty polls return at once.
+  `RealTimeIndependenceTest`: two servers, one seed, one run with real pauses of 2.5 s and 31 s; same fingerprint and trace. Red first on two counts (scan 3 vs 0, an unforced takeover); mutating `ShardManager` back to `System::nanoTime` turns it red.
+- **Driver** (`Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster.reset/settle`, `Main`, `./gradlew :dwe-sim:sim`): poll and answer are separate seeded steps; tasks stay in flight; clock advances never push an answerable activity past its deadline;
+  about 12% slow workflow-task workers answer after the timeout. One cluster is reused across seeds (`DriverSeedTest`: a reset cluster behaves like a fresh one; same seed gives the same fingerprint and trace).
+- **Checkers** (`dev.dwe.sim.check`): I1, I3, I4 (a transfer row or an acting timer; a scheduled event alone does not count), I6, I7, and outcome check O1 against the seeded plan. 31 corrupt-data tests; each rule mutated once and seen red.
+- `dwe-sim/tools/plant.py` plants an engine bug for the length of a seed search and restores it.
+- Review of `f6ddf58..d6efbba` (subagent, read-only): no Critical. Fixed: I4 ignored the workflow-task retry timer (false positive once I4 is sampled mid-run), I3 did not flag a double close, the driver counted any exception as a "rejection",
+  I1 did not compare state with the terminal kind, O1 ignored unplanned runs, `plant.py` could report a crash as a miss and was not signal-safe, a committed `.pyc`. Each fix has a test that was red first.
+  Not fixed: I4 is only checked on the final snapshot (S2); `OwnerDirectory` still reads real nanos (never reached by the sim).
+
+Measured (Apple M4, Java 21, PostgreSQL 16 container; engine in process, real SQL):
+- Cost per workflow, final driver: 1,000 workflows x 3 seeds, 2 servers x 3 shards: 18.4 s, 17.6 s, 17.5 s = **17.6 ms per run** (about 21 steps per run). 100-workflow runs, 20 seeds per shape: 16.7 ms (1x1), 17.3 ms (2x3), 17.1 ms (3x4).
+  The plan's estimate was 17 ms; the first driver version measured 43 ms because 78% of workflow-task answers were refused as stale (driver churn, not engine cost).
+  Extrapolating linearly, 10,000 workflows is about 3 minutes plus checkers; not yet run.
+- Fault-free, 60 seeds x 100 workflows (20 per shape): 0 violations, all quiescent. Also 3 seeds x 1,000.
+- Full `./gradlew clean test`: common 88, server 244, sdk 84, examples 17, sim 54 = 487 tests, 0 failures, 6 m 44 s, one run.
+
+Planted bugs, shape 2 servers x 3 shards, 100 workflows, seeds 1-60, one checker enabled at a time (`dwe-sim/tools/plant.py <plant> --rules <checker>`; the first failing seed is 1 wherever it is caught, because each plant breaks every run):
+| plant | I1 | I3 | I4 | I6 | I7 | O1 |
+|---|---|---|---|---|---|---|
+| `workflow-task-row-skipped` (no outbox row for a WorkflowTaskScheduled) | seed 1 | | seed 1 | | | seed 1 |
+| `activity-row-skipped` (no outbox row for an ActivityTaskScheduled) | **not caught** | | **not caught** | | | seed 1 |
+| `timer-fired-without-start` | | seed 1 | | | | |
+| `running-index-dropped` (nothing refuses a second RUNNING run) | | | | | seed 1 | |
+| `late-answer-applied` (stale workflow-task answers applied) | not caught | seed 1 | | seed 1 | | not caught |
+- `late-answer-applied` is also caught by the driver itself (`SIM`: the engine threw something other than a stale refusal) at seed 1. I1's double-terminal form is shown only by its corrupt-data test: no plant reached it.
+- **I4 cannot see a lost activity outbox row** because every scheduled activity also has a schedule-to-start timer; the run then ends FAILED after a virtual day. Only O1 sees it. That is the case the outcome check was added for.
+- I6 was not planted on purpose: it is expected to fail on the unmodified engine under clock skew (S2).
+
+Broken / in flight:
+- Existing tests edited: none. A real engine change: `loadTransferTasksOlderThan` compares `<=` instead of `<` (no effect at the 2 s default beyond an exact microsecond tie).
+- Planted-bug seeds are recorded here, not yet regression tests; S3 turns them into test-only switches. The plants edit engine source for the duration of a run, never concurrently with another Gradle run.
+- Two-server clusters are exercised only in the fault-free shapes and the pause test; no failover in the sim until S2.
+
+Next:
+- Your review of S1. Then S2: faults, I2 and I5 recorders, I6 shown red under clock skew, then ADR-030 and the clamp.
+
+---
+
 ## 2026-12-30 — Phase 4 checkpoint S0: seams, `dwe-sim`, the fingerprint
 
 Built:

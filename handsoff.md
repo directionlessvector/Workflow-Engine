@@ -3,19 +3,17 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (Phase 4 checkpoint S0 built, stopped at STOP S0 for review)
+**Last updated:** 2026-12-30 (Phase 4 checkpoint S1 built, stopped at STOP S1 for review)
 
 ## What we are doing
-Phase 4 plan approved with five changes (`7d5ac29`): poll and answer are separate seeded steps with tasks in flight; I4 needs work that will actually move a run
-(transfer row or timer row, a scheduled event alone does not count; planted on the workflow-task transfer row); outcome check O1 against a seeded plan; D3 reading
-of I2 (ADR-029, also corrects "exactly once per key" in `04-phases.md`); D2 clamp of `event_time`, to be done in S2 only after I6 is shown red, ADR-030, which must say the
-clamp does not stop a skewed clock firing a timer early.
-Checkpoint S0 is built: engine seams, the `dwe-sim` module, `SimCluster`, `Fingerprint`, `SeedReproducesTest`. ADR-028 and ADR-029 written.
+Phase 4 checkpoint S1 is built: the sim no longer depends on real time (ADR-028 amendment), the seeded driver runs workflows with poll and answer as separate steps and tasks in flight,
+checkers I1 I3 I4 I6 I7 and outcome check O1 are written and each was seen red, and the planted-bug seeds are recorded in `docs/07-progress.md`. Plan: `docs/superpowers/plans/2026-12-30-phase-4.md` ("S1 as built").
 
 ## Code area in focus
-- `dwe-server`: `IdSource` (run ids and owner id), `dwe.shard.background=false` (no renewer, acquirer or dispatcher), `Clock` and `IdSource` beans `@ConditionalOnMissingBean`.
-- `dwe-common`: `Event.terminalTypes()` / `Event.isTerminal`. `dwe-sim`: `SimCluster`, `VirtualClock`, `SeededIds`, `Fingerprint`, `SimDatabase`.
-- Next: your review of S0. Then S1 (workload with poll/answer steps and tasks in flight, driver, checkers I1 I3 I4 I6 I7 and O1) only after approval.
+- `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.
+- `dwe-server` seams: `Ticker`, `IdSource`, `dwe.shard.background`; scan comparison `<=`.
+- Findings for you: I4 cannot see a lost activity outbox row (a schedule-to-start timer always exists), only O1 can; I1's double-terminal form has no planted bug that reaches it; cost 17.6 ms per workflow measured.
+- Next: your review of S1. Then S2 (faults, I2/I5 recorders, I6 red then ADR-030 clamp) only after approval.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
@@ -54,4 +52,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user to review S0. Do not start S1 unasked. Commits after `9b448ff` are not pushed.
+Wait for the user to review S1. Do not start S2 unasked. Commits after `9b448ff` are not pushed.

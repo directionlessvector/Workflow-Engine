@@ -207,5 +207,5 @@ Verify with `graphify importers` rather than by reading import blocks.
 ## 8. Current focus
 
 Phases 0 to 3 are built and accepted (Phase 3 closed: ADR-027, Kafka deferred and still planned). Phase 4 (chaos and deterministic simulation) is in progress: the plan is
-`docs/superpowers/plans/2026-12-30-phase-4.md`, checkpoint S0 (engine seams, `dwe-sim`, seed fingerprint, ADR-028/029) is built and awaits review; S1 has not started.
+`docs/superpowers/plans/2026-12-30-phase-4.md`, checkpoints S0 (engine seams, fingerprint, ADR-028/029) and S1 (no wall-clock dependence, seeded driver, checkers, planted bugs) are built; S1 awaits review; S2 has not started.
 `handsoff.md` at the repo root says where the last session stopped. The graph exists (`graphify-out/`); run `graphify update .` after code changes.
