@@ -12,6 +12,7 @@ S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now check
 - Part 1 done: I4 matches an activity timer to its activity by `started_event_id` (TimerRow has startedEventId, attempt); 15 fault-free seeds clean.
 - Part 2 done: note under ADR-018 (late answer accepted before the timer; why safe; what workers must not assume).
 - Part 3 done: I5 (`Invariants.fencingSound`), `WriteLog` fed by `SimDataSource` (logs on a successful commit) + `RecordingHistoryStore`; only engine edit so far: `HistoryStore` no longer `final`. The I5 plant needs fault 6.
+- Fault framework (`Faults`, `InjectedFault`, `Options.withFaults`, `--faults`) + fault 1 DUP_TASK done (`aDuplicatedTaskIsStartedOnce`). Faults left: COMMIT_EXC, WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT (+ I5 plant), each own commit.
 - Order left: (I5 done) + RecordingHistoryStore (Part 3), six faults one commit each (Part 4), 30-seed fault run, review, matrix, full suite.
 
 ## Code area in focus

@@ -100,20 +100,23 @@ public final class SimCluster implements AutoCloseable {
     private final Options options;
     private SeededIds seededIds;
     private WriteLog writeLog;
+    private Faults faults;
 
     /** Wraps each server's DataSource (commit reporting) and replaces its HistoryStore with the recording one. */
     private static final class Wiring implements org.springframework.beans.factory.config.BeanPostProcessor {
         private final WriteLog log;
+        private final Faults faults;
         private DataSource wrapped;
 
-        Wiring(WriteLog log) {
+        Wiring(WriteLog log, Faults faults) {
             this.log = log;
+            this.faults = faults;
         }
 
         @Override
         public Object postProcessAfterInitialization(Object bean, String name) {
             if (bean instanceof DataSource ds && !(bean instanceof SimDataSource)) {
-                wrapped = new SimDataSource(ds, log);
+                wrapped = new SimDataSource(ds, log, faults);
                 return wrapped;
             }
             if (bean != null && bean.getClass() == dev.dwe.server.history.HistoryStore.class) {
@@ -128,6 +131,10 @@ public final class SimCluster implements AutoCloseable {
         return writeLog;
     }
 
+    public Faults faults() {
+        return faults;
+    }
+
     private SimCluster(DataSource dataSource, Options options) {
         this.dataSource = dataSource;
         this.options = options;
@@ -139,6 +146,7 @@ public final class SimCluster implements AutoCloseable {
         IdSource ids = seeded != null ? seeded : options.idsOverride();
         SimCluster cluster = null;
         WriteLog writeLog = new WriteLog();
+        Faults faults = new Faults();
         try {
             for (int i = 0; i < options.servers(); i++) {
                 VirtualClock virtual = new VirtualClock();
@@ -152,12 +160,13 @@ public final class SimCluster implements AutoCloseable {
                             c.registerBean("idSource", IdSource.class, () -> ids);
                             c.registerBean("ticker", dev.dwe.server.config.Ticker.class, () -> ticker);
                             c.registerBean("simWiring", org.springframework.beans.factory.config.BeanPostProcessor.class,
-                                    () -> new Wiring(writeLog));
+                                    () -> new Wiring(writeLog, faults));
                         })
                         .run(args(properties(pg, options, i)));
                 if (cluster == null) {
                     cluster = new SimCluster(ctx.getBean(DataSource.class), options);
                     cluster.writeLog = writeLog;
+                    cluster.faults = faults;
                     cluster.seededIds = seeded;
                     new JdbcTemplate(cluster.dataSource).execute(SimDatabase.RESET);
                 }
@@ -241,6 +250,7 @@ public final class SimCluster implements AutoCloseable {
         servers.forEach(s -> s.shards().stop());
         new JdbcTemplate(dataSource).execute(SimDatabase.RESET);
         writeLog.clear();
+        faults.clear();
         if (seededIds != null) {
             seededIds.reseed(seed);
         }

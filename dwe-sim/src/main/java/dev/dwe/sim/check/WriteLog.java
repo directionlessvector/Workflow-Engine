@@ -27,13 +27,16 @@ public final class WriteLog {
         pending.remove();
     }
 
-    /** The connection's commit just succeeded: the pending write, if any, is now durable. */
-    public synchronized void committed() {
+    /** The connection's commit just succeeded: the pending write, if any, is now durable. Returns it, or null if no store write was pending. */
+    public synchronized Write committed() {
         Write w = pending.get();
-        if (w != null) {
-            writes.add(new Write(++order, w.kind(), w.shardId(), w.rangeId(), w.workflowId(), w.runId(), w.firstEventId(), w.lastEventId()));
-            pending.remove();
+        if (w == null) {
+            return null;
         }
+        Write logged = new Write(++order, w.kind(), w.shardId(), w.rangeId(), w.workflowId(), w.runId(), w.firstEventId(), w.lastEventId());
+        writes.add(logged);
+        pending.remove();
+        return logged;
     }
 
     public synchronized List<Write> writes() {

@@ -15,6 +15,7 @@ import dev.dwe.common.json.DweJson;
 import dev.dwe.sdk.internal.WorkflowDefinition;
 import dev.dwe.sdk.internal.WorkflowReplayer;
 import dev.dwe.server.history.AlreadyRunningException;
+import dev.dwe.server.history.TransferTask;
 import dev.dwe.sim.check.Expected;
 import dev.dwe.sim.check.Invariants;
 import dev.dwe.sim.check.Snapshot;
@@ -49,22 +50,32 @@ public final class Driver {
      * {@code betweenSteps}, if set, is called with the step count after every step and before any sampling: a test seam
      * for tampering with the database for exactly one step.
      */
-    public record Options(long seed, int workflows, boolean keepTrace, Set<String> rules, java.util.function.IntConsumer betweenSteps) {
+    public record Options(long seed, int workflows, boolean keepTrace, Set<String> rules, java.util.function.IntConsumer betweenSteps,
+            Set<String> faults) {
 
         public Options(long seed, int workflows) {
-            this(seed, workflows, false, null, null);
+            this(seed, workflows, false, null, null, Set.of());
+        }
+
+        /** Which faults (see {@link Faults}) the seed may inject. None by default: a run without faults is unchanged. */
+        public Options withFaults(String... kinds) {
+            return new Options(seed, workflows, keepTrace, rules, betweenSteps, Set.of(kinds));
+        }
+
+        public Options withFaults(Set<String> kinds) {
+            return new Options(seed, workflows, keepTrace, rules, betweenSteps, kinds);
         }
 
         public Options withTrace() {
-            return new Options(seed, workflows, true, rules, betweenSteps);
+            return new Options(seed, workflows, true, rules, betweenSteps, faults);
         }
 
         public Options onlyRules(String... names) {
-            return new Options(seed, workflows, keepTrace, Set.of(names), betweenSteps);
+            return new Options(seed, workflows, keepTrace, Set.of(names), betweenSteps, faults);
         }
 
         public Options betweenSteps(java.util.function.IntConsumer hook) {
-            return new Options(seed, workflows, keepTrace, rules, hook);
+            return new Options(seed, workflows, keepTrace, rules, hook, faults);
         }
     }
 
@@ -144,6 +155,7 @@ public final class Driver {
             step();
             opNanos.merge(lastOp, System.nanoTime() - t0, Long::sum);
             steps++;
+            flushFaults();
             if (options.betweenSteps() != null) {
                 options.betweenSteps().accept(steps);
             }
@@ -192,7 +204,8 @@ public final class Driver {
         int answerWt = workflowTasks.isEmpty() ? 0 : 14;
         int answerAct = activityTasks.isEmpty() && repeatAnswers.isEmpty() ? 0 : 12;
         int dup = started == 0 || duplicates >= Math.max(2, options.workflows() / 10) ? 0 : 2; // restarts spawn runs: bounded
-        int total = startW + 14 + answerWt + 12 + answerAct + 8 + 8 + 2 + dup;
+        int fault = options.faults().isEmpty() || started == 0 ? 0 : 6;
+        int total = startW + 14 + answerWt + 12 + answerAct + 8 + 8 + 2 + dup + fault;
         int x = rnd.nextInt(total);
         try {
             if ((x -= startW) < 0) {
@@ -211,13 +224,72 @@ public final class Driver {
                 fireTimers();
             } else if ((x -= 2) < 0) {
                 scan();
-            } else {
+            } else if ((x -= dup) < 0) {
                 duplicateStart();
+            } else {
+                faultStep();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
+    }
+
+    // ----------------------------------------------------------------------------------- faults
+
+    private TransferTask dupArmed;
+
+    /** Picks, from the seed, one of the enabled faults and injects it now (or says it was not applicable). */
+    private void faultStep() {
+        List<String> kinds = Faults.ALL.stream().filter(options.faults()::contains).toList();
+        if (kinds.isEmpty()) {
+            return;
+        }
+        String kind = kinds.get(rnd.nextInt(kinds.size()));
+        switch (kind) {
+            case Faults.DUP_TASK -> armDuplicate();
+            default -> log("FAULT_SKIPPED", kind + " is not implemented yet");
+        }
+    }
+
+    /** Copies the fault list the engine seams recorded into the trace, in order. */
+    private void flushFaults() {
+        for (Faults.Fired f : cluster.faults().drain()) {
+            log("FAULT_" + f.kind(), f.detail());
+        }
+    }
+
+    /** Arms an unstarted outbox row: the next time that task is polled, the same row is delivered again. */
+    private void armDuplicate() {
+        if (dupArmed != null) {
+            log("FAULT_NA", Faults.DUP_TASK + " one is already armed");
+            return;
+        }
+        var rows = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).query(
+                "SELECT shard_id, task_id, kind, workflow_id, run_id, scheduled_event_id, task_queue FROM transfer_tasks"
+                        + " WHERE kind IN (0, 1) ORDER BY shard_id, task_id",
+                (rs, i) -> new TransferTask(rs.getInt(1), rs.getLong(2), rs.getInt(3), rs.getString(4),
+                        rs.getObject(5, UUID.class), rs.getLong(6), rs.getString(7)));
+        if (rows.isEmpty()) {
+            log("FAULT_NA", Faults.DUP_TASK + " no unstarted task to duplicate");
+            return;
+        }
+        dupArmed = rows.get(rnd.nextInt(rows.size()));
+        log("FAULT_ARMED", Faults.DUP_TASK + " " + describe(dupArmed));
+    }
+
+    /** A task was just taken by a poll: if it is the armed one, deliver the same row again. */
+    private void redeliverIfArmed(SimCluster.Server server, TaskToken token, int kind) {
+        if (dupArmed != null && dupArmed.kind() == kind && dupArmed.runId().equals(token.runId())
+                && dupArmed.scheduledEventId() == token.scheduledEventId()) {
+            server.matching().push(dupArmed);
+            cluster.faults().record(Faults.DUP_TASK, "task " + dupArmed.taskId() + " of " + describe(token) + " delivered a second time after its first start");
+            dupArmed = null;
+        }
+    }
+
+    private static String describe(TransferTask t) {
+        return "kind=" + t.kind() + " " + t.workflowId() + "/" + t.runId().toString().substring(0, 8) + "@" + t.scheduledEventId() + " task=" + t.taskId();
     }
 
     // ----------------------------------------------------------------------------------- steps
@@ -248,6 +320,7 @@ public final class Driver {
         }
         PollWorkflowTaskResponse task = polled.get();
         TaskToken token = task.taskToken();
+        redeliverIfArmed(server, token, TransferTask.WORKFLOW);
         try {
             List<Command> commands = WorkflowReplayer.replay(definition, token.runId(), task.history());
             boolean slow = rnd.nextInt(100) < SLOW_WORKER_PERCENT;
@@ -286,6 +359,7 @@ public final class Driver {
         }
         PollActivityTaskResponse task = polled.get();
         TaskToken token = task.taskToken();
+        redeliverIfArmed(server, token, TransferTask.ACTIVITY);
         Plan plan = plans.get(token.runId());
         int index = task.input().asInt();
         Plan.Behavior behavior = plan == null ? Plan.Behavior.OK : plan.behavior(index, task.attempt());

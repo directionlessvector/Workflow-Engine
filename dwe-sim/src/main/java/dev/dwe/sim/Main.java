@@ -25,6 +25,7 @@ public final class Main {
         int servers = Integer.parseInt(a.getOrDefault("servers", "1"));
         int shards = Integer.parseInt(a.getOrDefault("shards", "1"));
         String[] rules = a.containsKey("rules") ? a.get("rules").split(",") : null;
+        java.util.Set<String> faults = Faults.parse(a.get("faults"));
         boolean stopAtFirst = Boolean.parseBoolean(a.getOrDefault("stop-at-first", "false"));
 
         int failures = 0;
@@ -33,7 +34,7 @@ public final class Main {
         long totalSteps = 0;
         try (SimCluster cluster = SimCluster.start(SimCluster.Options.of(from).withServers(servers).withShards(shards))) {
             for (long seed = from; seed <= to; seed++) {
-                Driver.Options options = new Driver.Options(seed, workflows);
+                Driver.Options options = new Driver.Options(seed, workflows).withFaults(faults);
                 if (rules != null) {
                     options = options.onlyRules(rules);
                 }
