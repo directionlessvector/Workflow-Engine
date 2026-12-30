@@ -30,6 +30,10 @@ MUTATIONS = {
         ("tasks.add(new NewTransferTask(TransferTask.ACTIVITY, eventId, queue));", "// planted: no outbox row"),
     ], None, "an ActivityTaskScheduled event with no outbox row (invariant 3)"),
     # Defence in depth: this one alone is masked by the compare-and-set in HistoryStore (UPDATE ... AND attempt = ?), so it is NOT a bug the sim can see.
+    # Invariant 4: the attempt folded into the key. The downstream sees a different key for each attempt of one activity.
+    "attempt-folded-into-key": (S + "service/ActivityService.java", [
+        ("IdempotencyKey.of(task.runId(), task.scheduledEventId()), attempt));", "IdempotencyKey.of(task.runId(), task.scheduledEventId() + attempt), attempt));"),
+    ], ["I2"], "the idempotency key changes with the attempt (invariant 4)"),
     "attempt-check-removed": (S + "service/ActivityService.java", [
         ("if (row.state() != ActivityRow.STARTED || row.attempt() != token.attempt()) {", "if (row.state() != ActivityRow.STARTED) {"),
     ], None, "requireAttempt no longer compares the attempt (masked by the row compare-and-set)"),

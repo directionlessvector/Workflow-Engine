@@ -47,6 +47,9 @@ public final class Main {
                 boolean ok = v.violations().isEmpty() && v.quiescent();
                 System.out.printf("seed=%d runs=%d steps=%d ms=%d completed=%d failed=%d %s%n", seed, v.runs(), v.steps(),
                         v.millis(), v.completed(), v.failed(), ok ? "ok" : "FAILED");
+                if (Boolean.parseBoolean(a.getOrDefault("profile", "false"))) {
+                    System.out.println("  downstream: " + v.effects() + " calls, " + v.redeliveries() + " redeliveries (same key again)");
+                }
                 if (Boolean.parseBoolean(a.getOrDefault("hashes", "false"))) {
                     System.out.println("  fingerprint=" + v.fingerprint() + " trace=" + v.traceHash());
                 }

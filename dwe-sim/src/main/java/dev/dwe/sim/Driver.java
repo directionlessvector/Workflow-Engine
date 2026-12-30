@@ -70,7 +70,7 @@ public final class Driver {
 
     public record Verdict(long seed, int workflows, String fingerprint, String traceHash, List<Violation> violations,
             Map<String, Integer> ops, Map<String, Integer> rejected, int steps, int runs, int completed, int failed,
-            boolean quiescent, long millis, Map<String, Long> opMillis, List<String> trace, List<String> traceTail) {}
+            boolean quiescent, long millis, Map<String, Long> opMillis, List<String> trace, List<String> traceTail, int effects, int redeliveries) {}
 
     /** A slow worker answers only after the task's timeout, so its answer is late: refused as stale, or applied to a task already redelivered. */
     private record WtHandle(TaskToken token, List<Command> commands, java.time.Instant deadline, boolean slow) {}
@@ -103,6 +103,7 @@ public final class Driver {
     private final List<WtHandle> workflowTasks = new ArrayList<>();
     private final List<ActHandle> activityTasks = new ArrayList<>();
     private final List<RepeatAnswer> repeatAnswers = new ArrayList<>();
+    private final dev.dwe.sim.check.CountingDownstream downstream = new dev.dwe.sim.check.CountingDownstream();
     private final Map<String, Integer> ops = new TreeMap<>();
     private final Map<String, Integer> rejected = new TreeMap<>();
     private final List<Violation> violations = new ArrayList<>();
@@ -157,6 +158,7 @@ public final class Driver {
         List<Violation> all = new ArrayList<>(violations);
         all.addAll(sampled.values());
         all.addAll(Invariants.all(snapshot, expected));
+        all.addAll(Invariants.effectOncePerKey(snapshot, downstream.calls()));
         if (options.rules() != null) {
             all.removeIf(v -> !options.rules().contains(v.rule()) && !v.rule().equals("SIM"));
         }
@@ -172,7 +174,7 @@ public final class Driver {
         String fingerprint = Fingerprint.of(cluster.dataSource());
         return new Verdict(options.seed(), options.workflows(), fingerprint, HexFormat.of().formatHex(traceDigest.digest()),
                 dedupe(all), ops, rejected, steps, expected.size(), completed, failed, quiescent, (System.nanoTime() - begin) / 1_000_000, opMillis(),
-                options.keepTrace() ? trace : List.of(), List.copyOf(tail));
+                options.keepTrace() ? trace : List.of(), List.copyOf(tail), downstream.calls().size(), downstream.redeliveries());
     }
 
     /** The same I7 violation sampled many times is one finding. */
@@ -286,6 +288,7 @@ public final class Driver {
         Plan plan = plans.get(token.runId());
         int index = task.input().asInt();
         Plan.Behavior behavior = plan == null ? Plan.Behavior.OK : plan.behavior(index, task.attempt());
+        downstream.effect(task.idempotencyKey(), token, task.attempt()); // the worker runs the attempt, whatever it then reports
         if (behavior == Plan.Behavior.HANG) {
             log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " HANG (never answered)");
             return;

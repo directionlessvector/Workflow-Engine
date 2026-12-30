@@ -290,6 +290,66 @@ public final class Invariants {
         return v;
     }
 
+    // ------------------------------------------------------------------ I2
+
+    /**
+     * Effect once per key (decision D3: one stable key per scheduled activity; repeats are redeliveries, allowed; no
+     * effect without a schedule). Three ways to fail, none of them "the downstream saw a key twice":
+     * a scheduled activity handed two different keys (the attempt leaked into the key, invariant 4); a call for a key whose
+     * activity history never scheduled; an activity that completed whose key never reached the downstream.
+     */
+    public static List<Violation> effectOncePerKey(Snapshot s, List<CountingDownstream.Call> calls) {
+        List<Violation> v = new ArrayList<>();
+        Map<String, Set<String>> keysByActivity = new java.util.LinkedHashMap<>();
+        Map<String, CountingDownstream.Call> first = new java.util.LinkedHashMap<>();
+        for (CountingDownstream.Call c : calls) {
+            keysByActivity.computeIfAbsent(c.runId() + "@" + c.scheduledEventId(), k -> new java.util.TreeSet<>()).add(c.key());
+            first.putIfAbsent(c.runId() + "@" + c.scheduledEventId(), c);
+        }
+        keysByActivity.forEach((activity, keys) -> {
+            if (keys.size() > 1) {
+                CountingDownstream.Call c = first.get(activity);
+                v.add(new Violation("I2", c.workflowId(), c.runId(), "scheduled activity " + c.scheduledEventId()
+                        + " was handed " + keys.size() + " different keys: " + keys));
+            }
+        });
+        Set<String> checkedKeys = new HashSet<>();
+        for (CountingDownstream.Call c : calls) {
+            if (!checkedKeys.add(c.key())) {
+                continue;
+            }
+            int cut = c.key().lastIndexOf(':');
+            UUID run = null;
+            long id = -1;
+            try {
+                run = UUID.fromString(c.key().substring(0, cut));
+                id = Long.parseLong(c.key().substring(cut + 1));
+            } catch (RuntimeException notAKey) {
+                v.add(new Violation("I2", c.workflowId(), c.runId(), "key \"" + c.key() + "\" is not a (run, scheduled event) key"));
+                continue;
+            }
+            final long scheduledId = id;
+            if (s.eventsOf(run).stream().noneMatch(e -> e instanceof Event.ActivityTaskScheduled a && a.eventId() == scheduledId)) {
+                v.add(new Violation("I2", c.workflowId(), c.runId(), "an effect was sent under key " + c.key()
+                        + " but history has no ActivityTaskScheduled at event " + scheduledId + " of that run"));
+            }
+        }
+        Set<String> sent = new HashSet<>();
+        calls.forEach(c -> sent.add(c.key()));
+        s.history().forEach((runId, events) -> {
+            for (Event e : events) {
+                if (e instanceof Event.ActivityTaskCompleted done
+                        && !sent.contains(dev.dwe.common.IdempotencyKey.of(runId, done.scheduledEventId()))) {
+                    String wf = s.runs().stream().filter(r -> r.runId().equals(runId)).map(Snapshot.RunRow::workflowId).findFirst().orElse("?");
+                    v.add(new Violation("I2", wf, runId, "activity " + done.scheduledEventId()
+                            + " completed but its key " + dev.dwe.common.IdempotencyKey.of(runId, done.scheduledEventId())
+                            + " never reached the downstream"));
+                }
+            }
+        });
+        return v;
+    }
+
     // ------------------------------------------------------------------ O1
 
     /** Each run ends in the status and result its seeded plan predicts. */
