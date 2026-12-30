@@ -42,13 +42,13 @@ public final class WorkerMain {
             }
             flags.put(arg.substring(2, arg.indexOf('=')), arg.substring(arg.indexOf('=') + 1));
         }
-        URI server = URI.create(require(flags, "server"));
+        java.util.List<URI> seeds = java.util.Arrays.stream(require(flags, "server").split(",")).map(String::trim).map(URI::create).toList();
         URI downstream = URI.create(require(flags, "downstream"));
         WorkerOptions options = WorkerOptions.defaults()
                 .withMaxWorkflowTasks(Integer.parseInt(flags.getOrDefault("max-workflow-tasks", "0")));
 
         Worker worker = new Worker(
-                new DweClient(server, Duration.ofSeconds(60)),
+                new DweClient(seeds, Duration.ofSeconds(60)),
                 flags.getOrDefault("task-queue", "orders"),
                 flags.getOrDefault("worker-id", "worker"),
                 options);

@@ -209,6 +209,60 @@ class TopologyPollingTest {
         await(() -> only.failCalls.get() == 1, "the task to be answered by the only server");
     }
 
+    /** An address nothing listens on: connecting is refused at once. */
+    private static URI deadAddress() throws IOException {
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            return URI.create("http://localhost:" + socket.getLocalPort());
+        }
+    }
+
+    private Worker workerWithSeeds(List<URI> seeds, WorkerOptions options) {
+        Worker w = new Worker(new DweClient(seeds, Duration.ofSeconds(5)), "orders", "w1", options);
+        toClose.add(w);
+        return w;
+    }
+
+    @Test
+    void aWorkerWhoseFirstSeedIsDeadReadsTheTopologyFromTheNextSeed() throws Exception {
+        Stub live = stub();
+        Stub other = stub();
+        live.topology = () -> new TopologyResponse(2, List.of(
+                new TopologyResponse.Owner(live.address(), List.of(0)), new TopologyResponse.Owner(other.address(), List.of(1))));
+
+        workerWithSeeds(List.of(deadAddress(), live.uri()), FAST).start();
+
+        await(() -> live.workflowPolls.get() > 0 && other.workflowPolls.get() > 0, "both owners to be polled");
+    }
+
+    @Test
+    void aWorkerFindsAnOwnerItHasNeverPolledThroughAnOwnerItKnowsWhenEverySeedIsDead() throws Exception {
+        Stub seed = stub();
+        Stub known = stub();
+        Stub moved = stub();
+        seed.topology = () -> new TopologyResponse(2, List.of(
+                new TopologyResponse.Owner(seed.address(), List.of(0)), new TopologyResponse.Owner(known.address(), List.of(1))));
+        workerWithSeeds(List.of(deadAddress(), seed.uri()), new WorkerOptions(0, Duration.ofMillis(50), Duration.ofHours(1))).start();
+        await(() -> seed.workflowPolls.get() > 0 && known.workflowPolls.get() > 0, "both owners to be polled");
+
+        // The seed dies and its shard moves to a server the worker has never heard of; only an owner it has seen knows.
+        known.topology = () -> new TopologyResponse(2, List.of(
+                new TopologyResponse.Owner(known.address(), List.of(1)), new TopologyResponse.Owner(moved.address(), List.of(0))));
+        seed.close();
+
+        await(() -> moved.workflowPolls.get() > 0, "the worker to find the server that took the shard");
+    }
+
+    @Test
+    void startWorkflowTriesTheNextSeedWhenTheFirstIsDead() throws Exception {
+        Stub live = stub();
+        var client = new DweClient(List.of(deadAddress(), live.uri()), Duration.ofSeconds(5)).withStartRetries(3, Duration.ofMillis(10));
+
+        var response = client.startWorkflow(new StartWorkflowRequest("o", "t", "q", null, "r", null));
+
+        assertNotNull(response.runId());
+        assertEquals(1, live.startBodies.size());
+    }
+
     @Test
     void startRetriesOn503UsingTheSameRequestId() throws Exception {
         Stub s = stub();
