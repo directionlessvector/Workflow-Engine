@@ -620,3 +620,40 @@ outbox row are in the completion's transaction. Workflow-task timeout timers are
 (kind, scheduled event id); a leftover is now harmless instead of corrupting the failure count.
 Cost: one extra indexed read per waking event.
 
+
+
+## ADR-023 — Fence with `FOR KEY SHARE`, acquire with `FOR UPDATE`, renew stays a plain UPDATE
+
+**Status:** accepted 2026-12-30 (Phase 3, checkpoint A1). Amends ADR-013 and ADR-015: the fence's lock mode
+changes, the order of statements and the in-process lock do not.
+
+**Problem.** With the Phase 1 fence (`FOR SHARE`), lease renewal is an `UPDATE` of the shard row and
+needs `FOR NO KEY UPDATE`, which conflicts with `FOR SHARE`. A renewal therefore waits for every open
+history write. Phase 3 renews on a timer; a slow write (a stalled client, a long commit) would make a
+healthy owner miss its renewals and lose a shard it is using.
+
+**Decision.**
+- The fence is `SELECT range_id FROM shards WHERE shard_id = ? FOR KEY SHARE`. It conflicts with `FOR UPDATE`
+  only (not with `FOR NO KEY UPDATE`), and the write still holds it to commit.
+- Acquire runs `SELECT ... FOR UPDATE` on the shard row first, then the existing conditional `UPDATE`. `FOR UPDATE`
+  conflicts with `FOR KEY SHARE`, so acquire still waits for every open write, and a write that arrives
+  while an acquire is uncommitted waits and then reads the new `range_id`: the fencing argument of ADR-013 is
+  unchanged.
+- Renew stays a plain `UPDATE` (it does not change a key column, so it takes `FOR NO KEY UPDATE`).
+  It no longer waits for writers. It runs with `lock_timeout` and reports `LeaseBusyException` rather than hanging.
+- Acquire first reads expiry and ownership **without a lock**. A standby polling a live lease returns empty at once
+  and never takes the exclusive lock, which would otherwise stall the owner's writers every poll. The conditional
+  `UPDATE` repeats the test under the lock, so a race on the pre-check costs a wasted lock, never correctness.
+
+**Tests.** `RenewNotBlockedByWriteTest`: renew returns while a write is open but acquire still waits;
+a fence arriving during an uncommitted acquire blocks and reads the new `range_id`; an acquire against a live lease
+does not wait. Each was made red by one mutation: removing `FOR UPDATE` from acquire, fence back to `FOR SHARE`,
+and removing the pre-check. The Phase 1 negative controls in `ShardFencingTest` still fail their wrong implementations.
+
+**Rejected.**
+- *Keep `FOR SHARE`, renew on its own table.* Works, but adds a table and a second source of truth for liveness.
+  Kept as the fallback if Postgres lock behaviour ever contradicts the above.
+- *`FOR UPDATE` fence.* Serialises writers on the row with no gain (ADR-013).
+- *Lengthen the TTL or retry renewals harder.* Hides the wait instead of removing it (invariant 8).
+
+**Consequence.** No §1 invariant is weakened. Invariant 2 holds by the same mechanism with a narrower lock mode.

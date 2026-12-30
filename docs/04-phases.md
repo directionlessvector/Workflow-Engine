@@ -41,7 +41,7 @@ proves the idea.
   recorded results
 - Command validation against history
 - Activity worker: poll, execute, report
-- Every later history write, in one transaction and in this order: fence (`FOR SHARE` on
+- Every later history write, in one transaction and in this order: fence (`FOR KEY SHARE` on
   the shard row, check `range_id`), compare-and-set on `next_event_id`, then append
   (`02-data-model.md`, ADR-013). Invariant 2 holds from the first write.
 - Shard bootstrap: the server creates shard rows at startup with `INSERT ... ON CONFLICT
@@ -77,7 +77,7 @@ is hardening.
 **Failing-first test for criterion 3.** Write it before the write path exists, against
 the Testcontainers Postgres, with no mocks and two real JDBC connections (autocommit off):
 
-1. Connection A begins a `StartWorkflow` on shard 0 at `range_id` 1: step (a) `FOR SHARE`,
+1. Connection A begins a `StartWorkflow` on shard 0 at `range_id` 1: step (a) `FOR KEY SHARE`,
    the (b) `INSERT` of the `workflow_executions` row, and (c) the two start events and the
    transfer task. **A does not commit.**
 2. Connection B, on its own thread, runs the acquire statement.
@@ -88,9 +88,9 @@ the Testcontainers Postgres, with no mocks and two real JDBC connections (autoco
 5. The mirror: a `StartWorkflow` that begins afterwards with `range_id` 1 fails in step
    (a), rolls back, and leaves no row in `workflow_executions`, `history_events` or
    `transfer_tasks`.
-6. The companion: while A's write is open, a third connection can take `FOR SHARE ... NOWAIT`
+6. The companion: while A's write is open, a third connection can take `FOR KEY SHARE ... NOWAIT`
    on the shard row without error. `NOWAIT` fails at once if A holds anything stronger than
-   a share lock, so this pins `FOR SHARE` against someone "fixing" a slowdown by switching to
+   a share lock, so this pins `FOR KEY SHARE` against someone "fixing" a slowdown by switching to
    `FOR UPDATE`. (An earlier draft used two starts of different workflow ids; with the
    per-shard in-process lock below, writers on one shard queue by design, so that form could
    not distinguish the two lock modes.)

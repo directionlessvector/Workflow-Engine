@@ -269,7 +269,7 @@ execution row yet (next subsection but one).
 BEGIN;
 
 -- (a) FENCE. Share-lock the shard row and check the token. The lock is held until COMMIT.
-SELECT range_id FROM shards WHERE shard_id = :shard_id FOR SHARE;
+SELECT range_id FROM shards WHERE shard_id = :shard_id FOR KEY SHARE;
 --     no row, or range_id <> :my_range_id  ->  ROLLBACK. This owner has lost the shard.
 
 -- (b) COMPARE-AND-SET on the execution.
@@ -305,20 +305,24 @@ The stale owner's transaction then commits too: two owners have both written to 
 shard. An earlier draft did the check as a join inside one `UPDATE ... FROM shards`,
 which has exactly this hole, because the join reads the shard row without locking it.
 
-`FOR SHARE` closes the gap. Acquire and renew `UPDATE` the same row and need an exclusive
-row lock, so they wait until every in-flight history write has committed or rolled back.
+`FOR KEY SHARE` closes the gap (ADR-023; Phase 1 used `FOR SHARE`). Acquire first takes
+`SELECT ... FOR UPDATE` on the row, which conflicts with it, so acquire waits until every
+in-flight history write has committed or rolled back, and a write that arrives while an acquire
+is uncommitted waits for it and then reads the new `range_id`. Renew is a plain `UPDATE` that
+does not touch a key column; it takes `FOR NO KEY UPDATE`, which does not conflict with
+`FOR KEY SHARE`, so renewal never waits for a write.
 A write that starts after an acquire has committed reads the new `range_id` in (a) and
 aborts. A write that committed did so while its owner still held the shard. Share rather
 than exclusive, so history writes do not serialise against each other.
 
 Rules that keep this true:
 - (a) comes first and shares a transaction with (b) and (c). In autocommit mode a
-  `SELECT ... FOR SHARE` releases its lock immediately and fences nothing, so the write
+  `SELECT ... FOR KEY SHARE` releases its lock immediately and fences nothing, so the write
   path must use a real transaction. The two-connection test in `04-phases.md` pins this.
 - Never release the lock early and never reorder the steps.
 - Acquire waits behind in-flight writes. `lock_timeout = 2s` bounds one wait and acquire
   retries, **but `lock_timeout` alone does not make acquire or renew live**: a lease UPDATE
-  queued behind a stream of overlapping `FOR SHARE` holders was observed to hang for the
+  queued behind a stream of overlapping `FOR SHARE` holders (Phase 1 fence) was observed to hang for the
   whole 60 s of a test, with the timeout set, presumably because new share holders keep
   arriving while the old ones leave (the mechanism was inferred, not instrumented). Liveness comes from never letting share locks overlap: see "Liveness"
   below. The server's connections set `idle_in_transaction_session_timeout = 10s`
@@ -347,7 +351,7 @@ in. Lock order, everywhere: **in-process lock, shard row (share), execution row*
   the share lock; its holder waits for the in-process lock.
 - The cost is the one ADR-015 already accepted: writes to a shard are serial from fence to
   commit, not just from id allocation to commit.
-- This protects liveness only. Fencing correctness is the `FOR SHARE` lock itself and does
+- This protects liveness only. Fencing correctness is the `FOR KEY SHARE` lock itself and does
   not depend on the in-process lock.
 
 ### Starting a workflow
@@ -359,7 +363,7 @@ A new execution has no `workflow_executions` row, so step (b) cannot be a compar
 BEGIN;
 
 -- (a) FENCE: identical to an append.
-SELECT range_id FROM shards WHERE shard_id = :shard_id FOR SHARE;
+SELECT range_id FROM shards WHERE shard_id = :shard_id FOR KEY SHARE;
 
 -- (b) INSERT the execution row. Its two unique indexes do the idempotency and
 --     one-live-run checks.

@@ -19,7 +19,7 @@ import javax.sql.DataSource;
 
 /**
  * Every history write lives here, one transaction each, in the order fixed by ADR-013:
- * (a) fence with {@code FOR SHARE}, (b) the execution row, (c) events and the transfer task.
+ * (a) fence with {@code FOR KEY SHARE} (ADR-023), (b) the execution row, (c) events and the transfer task.
  * The raw JDBC is deliberate: the order of statements and the transaction boundary are the point.
  */
 public final class HistoryStore {
@@ -85,9 +85,9 @@ public final class HistoryStore {
      *
      * <p>Locks are always taken in this order, which keeps them deadlock-free and keeps
      * {@code acquire} live: the in-process shard lock first (before even a connection), then the
-     * shard row's share lock, then the execution row (the compare-and-set). Because the in-process
-     * lock is outermost, at most one write holds the share lock at a time. A lease UPDATE queued on
-     * the shard row is therefore never overtaken by a stream of overlapping {@code FOR SHARE}
+     * shard row's key-share lock, then the execution row (the compare-and-set). Because the in-process
+     * lock is outermost, at most one write holds the key-share lock at a time. An acquire queued on
+     * the shard row is therefore never overtaken by a stream of overlapping {@code FOR KEY SHARE}
      * holders. {@code acquire} and {@code renew} must never be called while holding the in-process
      * lock: they wait for the share lock, whose holder waits for this lock.
      *
@@ -502,9 +502,14 @@ public final class HistoryStore {
         }
     }
 
-    /** Step (a): share-lock the shard row until commit and compare the token. */
+    /**
+     * Step (a): key-share-lock the shard row until commit and compare the token (ADR-023). {@code FOR KEY
+     * SHARE} conflicts with the {@code FOR UPDATE} an acquire takes, so an acquire still waits for every
+     * open write and a later fence waits for an uncommitted acquire; it does not conflict with the plain
+     * {@code UPDATE} of a lease renewal, which therefore never waits for a write.
+     */
     private static void fence(Connection c, ShardContext shard) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT range_id FROM shards WHERE shard_id = ? FOR SHARE")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT range_id FROM shards WHERE shard_id = ? FOR KEY SHARE")) {
             ps.setInt(1, shard.shardId());
             try (ResultSet rs = ps.executeQuery()) {
                 Long current = rs.next() ? rs.getLong(1) : null;

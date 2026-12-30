@@ -162,7 +162,7 @@ UPDATE shards
 ```
 
 Every history write is one transaction that starts by share-locking the shard row and
-checking its `range_id` (`SELECT range_id FROM shards WHERE shard_id = ? FOR SHARE`),
+checking its `range_id` (`SELECT range_id FROM shards WHERE shard_id = ? FOR KEY SHARE`),
 then compare-and-sets `next_event_id`, then appends. The lock is held to commit.
 
 That lock is what makes fencing real. Acquire needs an exclusive lock on the same row,

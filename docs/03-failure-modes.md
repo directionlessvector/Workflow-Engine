@@ -70,7 +70,7 @@ process acquires the shard with `range_id = 44`, and the first wakes up and writ
 with `range_id = 43`.
 
 **Mitigation.** Every write transaction begins by share-locking the shard row and
-checking `range_id` (`FOR SHARE`), and holds that lock to commit. The stale owner fails
+checking `range_id` (`FOR KEY SHARE`, ADR-023), and holds that lock to commit. The stale owner fails
 the check, detects the lost lease, and the process relinquishes the shard and shuts down
 its workers for it. Lease acquire and renew are separate statements, and a renew can
 never change `range_id`.

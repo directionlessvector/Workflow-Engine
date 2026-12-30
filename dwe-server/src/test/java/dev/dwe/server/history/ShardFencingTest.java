@@ -60,7 +60,8 @@ class ShardFencingTest extends DbTest {
 
     private boolean aBackendIsWaitingOnALock() {
         return jdbc.queryForObject(
-                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE shards%'",
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                        + " AND (query LIKE 'UPDATE shards%' OR query LIKE 'SELECT range_id FROM shards%FOR UPDATE')",
                 Integer.class) > 0;
     }
 
@@ -102,7 +103,7 @@ class ShardFencingTest extends DbTest {
         }
     }
 
-    /** Pins FOR SHARE against someone swapping it for FOR UPDATE to "fix" a slowdown. */
+    /** Pins the fence as a shared lock (FOR KEY SHARE, ADR-023) against someone swapping it for FOR UPDATE to "fix" a slowdown. */
     @Test
     void theFenceIsASharedLockSoOtherSharersAreNotBlocked() throws Exception {
         var gate = new PausableDataSource(dataSource);
@@ -119,7 +120,7 @@ class ShardFencingTest extends DbTest {
             c.setAutoCommit(false);
             // NOWAIT throws at once if A holds anything stronger than a share lock.
             assertTrue(c.createStatement()
-                    .executeQuery("SELECT range_id FROM shards WHERE shard_id = 0 FOR SHARE NOWAIT")
+                    .executeQuery("SELECT range_id FROM shards WHERE shard_id = 0 FOR KEY SHARE NOWAIT")
                     .next());
             c.rollback();
         } finally {
