@@ -306,8 +306,8 @@ public class WorkflowService {
     }
 
     public GetHistoryResponse getHistory(String workflowId, UUID runId) {
-        ShardContext shard = shards.shardFor(workflowId);
-        return new GetHistoryResponse(history.readHistory(shard.shardId(), workflowId, runId));
+        // a read takes no lease and no fence: any server serves it, whichever shard it is on
+        return new GetHistoryResponse(history.readHistory(shards.shardIdOf(workflowId), workflowId, runId));
     }
 
     // ----------------------------------------------------------------------- timers

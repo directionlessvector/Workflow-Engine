@@ -713,3 +713,32 @@ its timers from `TimerProcessor`, stops renewing it and forgets it. Consequences
 
 **Consequence.** No §1 invariant changes. Invariant 2 still rests on the DB fence alone; relinquishing is the server's
 courtesy to itself, not what makes writes safe.
+
+## ADR-024 — Owner discovery by the shards table, one-hop forwarding, decided on the local flag
+
+**Status:** accepted 2026-12-30 (Phase 3, checkpoint B2).
+
+**Decision.**
+- Acquire writes `shards.owner_address` in the same statement that takes the lease (V3). `OwnerDirectory` reads the live rows
+  (lease not expired, address present) and caches them for `dwe.directory.max-age` (1 s) or until invalidated.
+- Shard-keyed writes (`start`, and `complete`/`fail` of workflow and activity tasks, routed by the **token's** shard) are served by
+  any server: the owner handles them, any other sends them one hop to the owner with header `X-DWE-Forwarded` and passes the
+  owner's answer through. `getHistory` is a read of the database and is served by any server without forwarding. Polls are not forwarded
+  (workers poll each owner directly, B3).
+- **Forwarding is decided from the server's local ownership flag, never from the directory.** A server that still believes it owns a
+  shard handles the request itself and lets the database fence decide (so a frozen owner that wakes up is rejected by the fence, not
+  silently redirected).
+- A forwarded request that reaches a non-owner is answered 421 `NOT_SHARD_OWNER` and never forwarded again (no loops).
+  After a 421 from the owner, the directory entry is invalidated and the request is sent once more; a second refusal, no live owner,
+  or an unreachable owner is 503 `SHARD_UNAVAILABLE` with `Retry-After: 1`. `FencedException` stays 503 `SHARD_LOST`.
+
+**Rejected.**
+- *Redirect (307) to the owner.* Clients would need to follow redirects with a body and keep the owner's address; workers and
+  the SDK client are deliberately thin.
+- *A service-discovery system or gossip.* A new dependency for a fact the database already holds, and a second source of truth for who owns what.
+- *Forward whenever the directory names another server.* It would make a stale owner forward away a request it should have let the fence reject,
+  hiding exactly the split-brain case Phase 3 exists to prove.
+- *Forward by retrying until success.* Unbounded; the client already retries with the same request id.
+
+**Consequence.** No §1 invariant changes: routing is a hint, and every write is still fenced on `range_id` and conditional on `next_event_id`.
+Cost: one extra HTTP hop for requests that land on the wrong server; the address column is a hint that can be stale for up to the cache age.

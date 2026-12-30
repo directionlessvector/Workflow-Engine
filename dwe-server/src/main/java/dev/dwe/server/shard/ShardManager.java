@@ -47,6 +47,7 @@ public class ShardManager {
     private final Duration acquireGiveUp;
     private final LongSupplier nanos;
     private final LeaseRenewer renewer;
+    private final java.util.function.Supplier<String> address;
 
     private final ConcurrentHashMap<Integer, ShardContext> owned = new ConcurrentHashMap<>();
     private volatile String ownerId;
@@ -67,9 +68,22 @@ public class ShardManager {
             @Value("${dwe.shard.renew-interval:#{null}}") Duration renewInterval,
             @Value("${dwe.shard.acquire-interval:1s}") Duration acquireInterval,
             @Value("${dwe.shard.self-fence:true}") boolean selfFence,
-            @Value("${dwe.shard.acquire-give-up:60s}") Duration acquireGiveUp) {
+            @Value("${dwe.shard.acquire-give-up:60s}") Duration acquireGiveUp,
+            @Value("${dwe.shard.fair-share-window:#{null}}") Duration fairShareWindow,
+            org.springframework.core.env.Environment env) {
         this(bootstrap, leases, history, matching, timers, runDispatcher, shardCount, clusterSize, leaseTtl,
-                renewIntervalFor(renewInterval, leaseTtl), acquireInterval, selfFence, acquireGiveUp, System::nanoTime);
+                renewIntervalFor(renewInterval, leaseTtl), acquireInterval, selfFence, acquireGiveUp, System::nanoTime,
+                fairShareWindow != null ? fairShareWindow : leaseTtl, () -> addressFrom(env));
+    }
+
+    /** {@code dwe.server.address}, else this server's own port on localhost (known once the web server is up). */
+    private static String addressFrom(org.springframework.core.env.Environment env) {
+        String configured = env.getProperty("dwe.server.address");
+        if (configured != null && !configured.isBlank()) {
+            return configured;
+        }
+        String port = env.getProperty("local.server.port");
+        return port == null ? null : "http://localhost:" + port;
     }
 
     /** Unset means a third of the TTL: three tries before the self-fence at five sixths. */
@@ -93,6 +107,28 @@ public class ShardManager {
             boolean selfFence,
             Duration acquireGiveUp,
             LongSupplier nanos) {
+        this(bootstrap, leases, history, matching, timers, runDispatcher, shardCount, clusterSize, leaseTtl, renewInterval,
+                acquireInterval, selfFence, acquireGiveUp, nanos, leaseTtl, () -> null);
+    }
+
+    public ShardManager(
+            ShardBootstrap bootstrap,
+            ShardLeaseRepository leases,
+            HistoryStore history,
+            MatchingService matching,
+            TimerProcessor timers,
+            boolean runDispatcher,
+            int shardCount,
+            int clusterSize,
+            Duration leaseTtl,
+            Duration renewInterval,
+            Duration acquireInterval,
+            boolean selfFence,
+            Duration acquireGiveUp,
+            LongSupplier nanos,
+            Duration fairShareWindow,
+            java.util.function.Supplier<String> address) {
+        this.address = address;
         this.bootstrap = bootstrap;
         this.leases = leases;
         this.history = history;
@@ -101,7 +137,7 @@ public class ShardManager {
         this.runDispatcher = runDispatcher;
         this.router = new ShardRouter(shardCount);
         this.clusterSize = Math.max(1, clusterSize);
-        this.windowNanos = leaseTtl.toNanos();
+        this.windowNanos = fairShareWindow.toNanos();
         this.acquireInterval = acquireInterval;
         this.acquireGiveUp = acquireGiveUp;
         this.nanos = nanos;
@@ -179,7 +215,7 @@ public class ShardManager {
             }
             try {
                 long sent = nanos.getAsLong(); // before the acquire: the lease runs from the database's transaction start
-                var acquired = leases.acquire(shardId, owner, null);
+                var acquired = leases.acquire(shardId, owner, null, address.get());
                 if (acquired.isPresent()) {
                     adopt(acquired.get(), sent);
                 }
@@ -268,6 +304,16 @@ public class ShardManager {
             throw new ShardNotOwnedException(shardId);
         }
         return s;
+    }
+
+    /** The shard a workflow id lives on, whether or not this server owns it. */
+    public int shardIdOf(String workflowId) {
+        return router.shardOf(workflowId);
+    }
+
+    /** Where this server publishes that it can be reached, or null when it has not been told. */
+    public String address() {
+        return address.get();
     }
 
     public boolean owns(int shardId) {
