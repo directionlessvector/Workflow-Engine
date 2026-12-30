@@ -30,6 +30,8 @@ public class MatchingService {
     }
 
     private final ConcurrentHashMap<Key, Queue> queues = new ConcurrentHashMap<>();
+    /** Shards this server gave up: a late push (a requeue after a failed start) for one is refused. */
+    private final java.util.Set<Integer> dropped = ConcurrentHashMap.newKeySet();
 
     private Queue queue(int kind, String taskQueue) {
         return queues.computeIfAbsent(new Key(kind, taskQueue), k -> new Queue());
@@ -37,6 +39,9 @@ public class MatchingService {
 
     /** Call after the transaction that created the task has committed, never before. */
     public void push(TransferTask task) {
+        if (dropped.contains(task.shardId())) {
+            return;
+        }
         queue(task.kind(), task.taskQueue()).tasks.add(task);
     }
 
@@ -62,11 +67,13 @@ public class MatchingService {
     /** Replaces what is queued for one shard with {@code tasks}, leaving other shards alone. */
     public synchronized void loadShard(int shardId, Collection<TransferTask> tasks) {
         dropShard(shardId);
+        dropped.remove(shardId);
         tasks.stream().sorted(Comparator.comparingLong(TransferTask::taskId)).forEach(this::push);
     }
 
     /** Forgets every queued task of a shard this server no longer owns. */
     public synchronized void dropShard(int shardId) {
+        dropped.add(shardId);
         queues.values().forEach(q -> q.tasks.removeIf(t -> t.shardId() == shardId));
     }
 

@@ -113,6 +113,7 @@ public class ShardManager {
      */
     public void start() {
         stop();
+        history.onFenced(this::onFenced);
         bootstrap.bootstrap(router.shardCount());
         ownerId = "server-" + UUID.randomUUID();
         startedAtNanos = nanos.getAsLong();
@@ -194,8 +195,51 @@ public class ShardManager {
     }
 
     private void onLost(LostLease lost) {
-        // Relinquishing is checkpoint A4; until then only the bookkeeping that must not be skipped.
-        owned.computeIfPresent(lost.lease().shardId(), (id, c) -> c.rangeId() == lost.lease().rangeId() ? null : c);
+        ShardContext c = owned.get(lost.lease().shardId());
+        if (c != null && c.rangeId() == lost.lease().rangeId()) { // not a stale report about an earlier tenure
+            relinquish(c, lost.reason().name());
+        }
+    }
+
+    private void onFenced(ShardContext fenced) {
+        if (owned.get(fenced.shardId()) == fenced) {
+            relinquish(fenced, "FENCED");
+        }
+    }
+
+    /** Stop treating a shard as ours (ADR-025). Idempotent. Serves everything else as before. */
+    public void relinquish(int shardId, String reason) {
+        ShardContext c = owned.get(shardId);
+        if (c != null) {
+            relinquish(c, reason);
+        }
+    }
+
+    /**
+     * Order matters: mark first, so new writes are refused at once; then forget the in-memory work
+     * (queued tasks, timers) so nothing is handed out or fired for a shard another server now owns.
+     * A write already past its fence is not interrupted: it commits, because its owner held the shard.
+     * The lease is not released; it simply stops being renewed.
+     */
+    private void relinquish(ShardContext c, String reason) {
+        if (!c.lost().compareAndSet(false, true)) {
+            return;
+        }
+        log.warn("shard relinquished shard_id={} range_id={} reason={}", c.shardId(), c.rangeId(), reason);
+        renewer.untrack(c.shardId());
+        matching.dropShard(c.shardId());
+        timers.dropShard(c.shardId());
+        owned.remove(c.shardId(), c);
+    }
+
+    /** One renewal pass now. For tests; the background loop does the same on a timer. */
+    public void renewNow() {
+        renewer.tick();
+    }
+
+    /** One self-fence check now. For tests; the background loop does the same on a timer. */
+    public void checkSelfFenceNow() {
+        renewer.checkSelfFence();
     }
 
     private void safePass() {

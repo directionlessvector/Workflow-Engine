@@ -30,6 +30,7 @@ import dev.dwe.server.history.TransferTask;
 import dev.dwe.server.matching.MatchingService;
 import dev.dwe.server.shard.ShardContext;
 import dev.dwe.server.shard.ShardManager;
+import dev.dwe.server.shard.ShardNotOwnedException;
 import dev.dwe.server.timer.TimerProcessor;
 import java.time.Clock;
 import java.time.Duration;
@@ -107,7 +108,12 @@ public class ActivityService {
                 return Optional.empty();
             }
             TransferTask task = polled.get();
-            Optional<PollActivityTaskResponse> response = start(task, request.workerId());
+            Optional<PollActivityTaskResponse> response;
+            try {
+                response = start(task, request.workerId());
+            } catch (ShardNotOwnedException lost) {
+                continue; // the shard was relinquished while the task was queued: it is the new owner's now
+            }
             if (response.isPresent()) {
                 return response;
             }

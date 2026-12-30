@@ -685,3 +685,31 @@ the cap the quickest takes all of them. Tests: `twoFreshServersSplitTheShards`, 
 
 **Consequence.** No §1 invariant changes. A server that is started alone in a cluster of two serves at most half the
 shards for the first TTL; that is the cost of splitting correctly.
+
+## ADR-025 — A server relinquishes a lost shard; it does not shut down
+
+**Status:** accepted 2026-12-30 (Phase 3, checkpoint A4). Amends the wording in `01-architecture.md` and `03-failure-modes.md` §3
+("shuts down its workers").
+
+**Triggers.** (1) a write is rejected by the fence (`FencedException`: another owner holds a higher `range_id`);
+(2) a renewal returns false; (3) the self-fence: `ttl - ttl/6` since the last successful renewal was **sent**
+(not since it returned: the database extends the lease from when it ran the UPDATE, so timing from the return could
+outlive the lease). An unreachable database is not a loss by itself, but the self-fence still applies.
+
+**Action.** `ShardManager.relinquish` marks `ShardContext.lost` first, then drops the shard's tasks from `MatchingService` and
+its timers from `TimerProcessor`, stops renewing it and forgets it. Consequences, each pinned by `RelinquishTest`:
+- `HistoryStore` checks `lost` after taking the in-process write lock and before taking a connection, so a write queued
+  behind one already past its fence is refused; the one already past the fence is not interrupted and commits, because its
+  owner held the shard when it fenced (the fence is what makes that safe).
+- `MatchingService` and `TimerProcessor` refuse late pushes for a dropped shard, so a task requeued after a failed start
+  is not resurrected; a timer whose handler is fenced or not owned is dropped, not retried every second forever.
+- A poll that draws a task of a shard lost in the meantime treats it as the new owner's, not as an error.
+- Other shards are untouched.
+
+**Rejected.**
+- *Shut the whole process down.* One lost shard would take every shard the server holds with it, and a restart reloads them all.
+- *Interrupt writes in flight.* A write past its fence is correct; aborting it could only lose work.
+- *Requeue handed-out tasks and let the fence reject them.* Both owners would then hold the task.
+
+**Consequence.** No §1 invariant changes. Invariant 2 still rests on the DB fence alone; relinquishing is the server's
+courtesy to itself, not what makes writes safe.

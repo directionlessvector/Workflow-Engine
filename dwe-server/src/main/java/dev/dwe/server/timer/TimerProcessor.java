@@ -1,6 +1,8 @@
 package dev.dwe.server.timer;
 
+import dev.dwe.server.history.FencedException;
 import dev.dwe.server.history.TimerTask;
+import dev.dwe.server.shard.ShardNotOwnedException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,6 +32,7 @@ public class TimerProcessor {
     private final Duration retryDelay;
     private final PriorityQueue<Entry> heap =
             new PriorityQueue<>(Comparator.comparing(Entry::fireAt).thenComparingLong(Entry::taskId));
+    private final java.util.Set<Integer> dropped = new java.util.HashSet<>();
     private volatile Consumer<TimerTask> handler = t -> {};
     private Thread dispatcher;
     private boolean running;
@@ -45,6 +48,9 @@ public class TimerProcessor {
 
     /** Call after the transaction that wrote the timer row has committed, never before. */
     public synchronized void schedule(TimerTask task) {
+        if (dropped.contains(task.shardId())) {
+            return;
+        }
         heap.add(new Entry(task.fireAt(), task.taskId(), task));
         notifyAll();
     }
@@ -59,12 +65,14 @@ public class TimerProcessor {
     /** Replaces the timers held for one shard with {@code timers}, leaving other shards alone. */
     public synchronized void loadShard(int shardId, Collection<TimerTask> timers) {
         dropShard(shardId);
+        dropped.remove(shardId);
         timers.forEach(t -> heap.add(new Entry(t.fireAt(), t.taskId(), t)));
         notifyAll();
     }
 
     /** Forgets every timer of a shard this server no longer owns. */
     public synchronized void dropShard(int shardId) {
+        dropped.add(shardId);
         heap.removeIf(e -> e.task().shardId() == shardId);
     }
 
@@ -87,6 +95,10 @@ public class TimerProcessor {
             try {
                 handler.accept(due.task());
                 handled++;
+            } catch (FencedException | ShardNotOwnedException lost) {
+                // another owner holds the shard, or this server gave it up: the timer is theirs now, retrying
+                // here would fire it a second time or loop forever (ADR-025)
+                LOG.log(System.Logger.Level.WARNING, "timer " + due.taskId() + " dropped, shard is not ours: " + lost.getMessage());
             } catch (Throwable e) { // an Error (a failed assertion, a linkage error) must not end the dispatcher either
                 LOG.log(System.Logger.Level.WARNING, "timer " + due.taskId() + " failed, retrying in " + retryDelay + ": " + e);
                 synchronized (this) {

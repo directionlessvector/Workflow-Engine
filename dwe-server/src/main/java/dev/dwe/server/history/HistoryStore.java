@@ -28,6 +28,27 @@ public final class HistoryStore {
 
     private final DataSource dataSource;
 
+    /**
+     * Told when the fence proves another owner holds a shard, so the server can stop serving it
+     * (ADR-025). Set by the one {@code ShardManager}; defaults to nothing.
+     */
+    private volatile java.util.function.Consumer<ShardContext> fenceListener = s -> {};
+
+    public void onFenced(java.util.function.Consumer<ShardContext> listener) {
+        this.fenceListener = listener;
+    }
+
+    /**
+     * Checked after the in-process lock is taken, so a write queued behind one that was already past
+     * the fence is refused once the shard is relinquished, without taking a connection. A write that
+     * is already past the fence is not interrupted: its owner held the shard when it fenced.
+     */
+    private static void rejectIfLost(ShardContext shard) {
+        if (shard.lost().get()) {
+            throw new dev.dwe.server.shard.ShardNotOwnedException(shard.shardId());
+        }
+    }
+
     public HistoryStore(DataSource dataSource) {
         this.dataSource = dataSource;
     }
@@ -42,6 +63,7 @@ public final class HistoryStore {
     public StartResult start(ShardContext shard, StartWorkflowRequest request, UUID runId, Instant now) {
         shard.writeLock().lock(); // first of all: before a connection, before the fence (see below)
         try {
+            rejectIfLost(shard);
             return startLocked(shard, request, runId, now);
         } finally {
             shard.writeLock().unlock(); // after commit or rollback, which startLocked has completed
@@ -98,6 +120,7 @@ public final class HistoryStore {
         validateDense(request);
         shard.writeLock().lock(); // first of all: before a connection, before the fence (see below)
         try {
+            rejectIfLost(shard);
             return appendLocked(shard, request);
         } finally {
             shard.writeLock().unlock();
@@ -196,6 +219,7 @@ public final class HistoryStore {
     public ChangeResult change(ShardContext shard, StateChange change) {
         shard.writeLock().lock();
         try {
+            rejectIfLost(shard);
             return changeLocked(shard, change);
         } finally {
             shard.writeLock().unlock();
@@ -508,13 +532,15 @@ public final class HistoryStore {
      * open write and a later fence waits for an uncommitted acquire; it does not conflict with the plain
      * {@code UPDATE} of a lease renewal, which therefore never waits for a write.
      */
-    private static void fence(Connection c, ShardContext shard) throws SQLException {
+    private void fence(Connection c, ShardContext shard) throws SQLException {
         try (PreparedStatement ps = c.prepareStatement("SELECT range_id FROM shards WHERE shard_id = ? FOR KEY SHARE")) {
             ps.setInt(1, shard.shardId());
             try (ResultSet rs = ps.executeQuery()) {
                 Long current = rs.next() ? rs.getLong(1) : null;
                 if (current == null || current != shard.rangeId()) {
-                    throw new FencedException(shard.shardId(), shard.rangeId(), current);
+                    FencedException fenced = new FencedException(shard.shardId(), shard.rangeId(), current);
+                    fenceListener.accept(shard);
+                    throw fenced;
                 }
             }
         }

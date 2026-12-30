@@ -71,8 +71,9 @@ with `range_id = 43`.
 
 **Mitigation.** Every write transaction begins by share-locking the shard row and
 checking `range_id` (`FOR KEY SHARE`, ADR-023), and holds that lock to commit. The stale owner fails
-the check, detects the lost lease, and the process relinquishes the shard and shuts down
-its workers for it. Lease acquire and renew are separate statements, and a renew can
+the check and the server relinquishes the shard (ADR-025): new writes for it are refused, its queued tasks and
+timers are dropped from memory, and every other shard it holds keeps serving. The process does not exit and
+no worker is shut down; workers re-read the topology and poll the new owner. Lease acquire and renew are separate statements, and a renew can
 never change `range_id`.
 
 **Why not one conditional `UPDATE`?** The first design checked `range_id` by joining

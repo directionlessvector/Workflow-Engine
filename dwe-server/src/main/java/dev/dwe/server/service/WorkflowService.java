@@ -36,6 +36,7 @@ import dev.dwe.server.history.WorkflowTaskStatus;
 import dev.dwe.server.matching.MatchingService;
 import dev.dwe.server.shard.ShardContext;
 import dev.dwe.server.shard.ShardManager;
+import dev.dwe.server.shard.ShardNotOwnedException;
 import dev.dwe.server.timer.TimerProcessor;
 import java.time.Clock;
 import java.time.Duration;
@@ -123,7 +124,12 @@ public class WorkflowService {
                 return Optional.empty();
             }
             TransferTask task = polled.get();
-            Optional<PollWorkflowTaskResponse> response = startWorkflowTask(task, request.workerId());
+            Optional<PollWorkflowTaskResponse> response;
+            try {
+                response = startWorkflowTask(task, request.workerId());
+            } catch (ShardNotOwnedException lost) {
+                continue; // the shard was relinquished while the task was queued: it is the new owner's now
+            }
             if (response.isPresent()) {
                 return response;
             }
