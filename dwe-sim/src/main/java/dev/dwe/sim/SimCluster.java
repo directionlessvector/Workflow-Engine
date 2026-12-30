@@ -34,6 +34,14 @@ public final class SimCluster implements AutoCloseable {
             return new Options(seed, servers, shards, wrapper, idsOverride);
         }
 
+        public Options withServers(int n) {
+            return new Options(seed, n, shards, clockWrapper, idsOverride);
+        }
+
+        public Options withShards(int n) {
+            return new Options(seed, servers, n, clockWrapper, idsOverride);
+        }
+
         public Options withIds(IdSource ids) {
             return new Options(seed, servers, shards, clockWrapper, ids);
         }
@@ -43,10 +51,12 @@ public final class SimCluster implements AutoCloseable {
     public static final class Server {
         private final ConfigurableApplicationContext context;
         private final VirtualClock clock;
+        private final VirtualTicker ticker;
 
-        Server(ConfigurableApplicationContext context, VirtualClock clock) {
+        Server(ConfigurableApplicationContext context, VirtualClock clock, VirtualTicker ticker) {
             this.context = context;
             this.clock = clock;
+            this.ticker = ticker;
         }
 
         public WorkflowService workflows() {
@@ -64,6 +74,20 @@ public final class SimCluster implements AutoCloseable {
         public VirtualClock clock() {
             return clock;
         }
+
+        public dev.dwe.server.matching.MatchingService matching() {
+            return context.getBean(dev.dwe.server.matching.MatchingService.class);
+        }
+
+        public dev.dwe.server.matching.TransferScanner scanner() {
+            return context.getBean(dev.dwe.server.matching.TransferScanner.class);
+        }
+
+        /** Moves this server's wall clock and its monotonic nanos forward together. */
+        public void advance(java.time.Duration d) {
+            clock.advance(d);
+            ticker.advance(d);
+        }
     }
 
     private final List<Server> servers = new ArrayList<>();
@@ -80,6 +104,7 @@ public final class SimCluster implements AutoCloseable {
         try {
             for (int i = 0; i < options.servers(); i++) {
                 VirtualClock virtual = new VirtualClock();
+                VirtualTicker ticker = new VirtualTicker();
                 Clock engineClock = options.clockWrapper() != null ? options.clockWrapper().apply(virtual) : virtual;
                 ConfigurableApplicationContext ctx = new SpringApplicationBuilder(DweServerApplication.class)
                         .web(WebApplicationType.NONE)
@@ -87,13 +112,14 @@ public final class SimCluster implements AutoCloseable {
                         .initializers((org.springframework.context.ApplicationContextInitializer<GenericApplicationContext>) c -> {
                             c.registerBean("clock", Clock.class, () -> engineClock);
                             c.registerBean("idSource", IdSource.class, () -> ids);
+                            c.registerBean("ticker", dev.dwe.server.config.Ticker.class, () -> ticker);
                         })
                         .run(args(properties(pg, options, i)));
                 if (cluster == null) {
                     cluster = new SimCluster(ctx.getBean(DataSource.class));
                     new JdbcTemplate(cluster.dataSource).execute(SimDatabase.RESET);
                 }
-                Server server = new Server(ctx, virtual);
+                Server server = new Server(ctx, virtual, ticker);
                 cluster.servers.add(server);
                 server.shards().start();
             }
@@ -120,7 +146,12 @@ public final class SimCluster implements AutoCloseable {
         p.put("dwe.shard.background", "false"); // no renewer, acquirer or dispatcher thread
         p.put("dwe.timer.dispatcher", "false");
         p.put("dwe.transfer.scan-enabled", "false");
-        p.put("dwe.matching.poll-timeout", "50ms");
+        p.put("dwe.matching.poll-timeout", "0ms"); // an empty poll returns at once: the driver never waits
+        // No lease or window lapses on real time (ADR-028): a takeover happens only when the driver forces expiry
+        // (expireLease) and moves virtual nanos past the fair-share window (Server.advance).
+        p.put("dwe.shard.lease-ttl", "3650d");
+        p.put("dwe.shard.fair-share-window", "30s"); // virtual nanos, see VirtualTicker
+        p.put("dwe.transfer.scan-age", "0s"); // the scan never waits for a row to age; the driver is the only thread
         return p;
     }
 
@@ -131,6 +162,20 @@ public final class SimCluster implements AutoCloseable {
 
     public Server server(int index) {
         return servers.get(index);
+    }
+
+    /** The server that owns the shard this workflow id routes to. */
+    public Server ownerOf(String workflowId) {
+        return servers.stream()
+                .filter(s -> s.shards().owns(s.shards().shardIdOf(workflowId)))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("no server owns the shard of " + workflowId));
+    }
+
+    /** The only way a lease ends in the sim: the driver forces it (ADR-028). */
+    public void expireLease(int shardId) {
+        new JdbcTemplate(dataSource).update(
+                "UPDATE shards SET lease_expires_at = now() - interval '1 second' WHERE shard_id = ?", shardId);
     }
 
     public VirtualClock clock(int index) {

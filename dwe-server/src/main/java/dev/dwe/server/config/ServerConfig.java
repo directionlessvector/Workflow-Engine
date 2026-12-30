@@ -35,6 +35,12 @@ public class ServerConfig {
 
     @Bean
     @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
+    Ticker ticker() {
+        return Ticker.system();
+    }
+
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
     Clock clock() {
         return Clock.systemUTC();
     }

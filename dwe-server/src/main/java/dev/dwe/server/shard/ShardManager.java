@@ -74,9 +74,10 @@ public class ShardManager {
             @Value("${dwe.shard.fair-share-window:#{null}}") Duration fairShareWindow,
             @Value("${dwe.shard.background:true}") boolean background,
             dev.dwe.server.config.IdSource ids,
+            dev.dwe.server.config.Ticker ticker,
             org.springframework.core.env.Environment env) {
         this(bootstrap, leases, history, matching, timers, runDispatcher, shardCount, clusterSize, leaseTtl,
-                renewIntervalFor(renewInterval, leaseTtl), acquireInterval, selfFence, acquireGiveUp, System::nanoTime,
+                renewIntervalFor(renewInterval, leaseTtl), acquireInterval, selfFence, acquireGiveUp, ticker::nanos,
                 fairShareWindow != null ? fairShareWindow : leaseTtl, () -> addressFrom(env), background, ids);
     }
 

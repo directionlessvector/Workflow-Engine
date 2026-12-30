@@ -513,7 +513,7 @@ public final class HistoryStore {
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT task_id, kind, workflow_id, run_id,"
                         + " scheduled_event_id, task_queue FROM transfer_tasks WHERE shard_id = ?"
-                        + " AND created_at < now() - make_interval(secs => ?) ORDER BY task_id")) {
+                        + " AND created_at <= now() - make_interval(secs => ?) ORDER BY task_id")) {
             ps.setInt(1, shardId);
             ps.setDouble(2, age.toNanos() / 1e9);
             List<TransferTask> tasks = new java.util.ArrayList<>();
