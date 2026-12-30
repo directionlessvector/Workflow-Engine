@@ -26,8 +26,11 @@ Checkpoints A, B and C are built. C awaits review. **Optional D (Kafka) has not 
 - Checkpoint C: `Phase2ExitTest` exits 1 to 5 plus mid-activity worker kill and server kill; each broken once and seen red;
   5 of 5 consecutive full e2e runs green after fixing a flaky test (see the last 07 entry). 331 tests, 0 failures.
 
+- Phase 3 checkpoint C and review fixes, head `ae29d36`: `7739832` multi-seed, `760e6ab` forward deadline, `7230bae` C1, `47619f8` C2, `0579b8d` C3, `99055e0` C4,
+  `51c10af` C5, `afd5ee4` C6, `863afff` reviewer fixes, `3aa5b78` failover-test fix, `ae29d36` docs. Full suite 429 green; examples 5 of 5.
+
 ## Not done / open
-- Unexplained e2e flake (1 of 11 runs): harness "server did not become healthy" though the server had started. Diagnostics added; see the last 07 entry.
+- Checkpoint A e2e flake ("server did not become healthy", 1 run): probable cause found in C, a harness port that VS Code's helper already listened on (wildcard bind succeeds on macOS). Harness now probes ports. Not proven to be the A cause.
 - Phase 3: exits 1 and 2 are met; exit 3 is in its scan form only (broker-kill test needs D).
 - Failover test flake (root-caused, test fixed): a redelivered workflow task adds one `WorkflowTaskTimedOut` to an order history. See the last 07 entry.
 - Not bounded by the forward deadline: `directory.ownerOf`. `DweClient` tries its own base first. Scan query has no LIMIT.
@@ -36,7 +39,7 @@ Checkpoints A, B and C are built. C awaits review. **Optional D (Kafka) has not 
 - Known and not fixed: an event landing between `completeWorkflowTask`'s in-flight check and its append drops the
   worker's answer and costs about 11 s (task timeout plus backoff). Pinned by `EventLandsDuringCompletionTest`.
 - Not proven end to end: schedule-to-start expiry, `sideEffect` markers (SDK tests and the server command applier only; no real server and worker run).
-- Deferred review findings: (4) stale outbox rows are never deleted, (7) activity retry write has no execution-row CAS.
+- Deferred review findings: (7) activity retry write has no execution-row CAS. (4) is fixed: a start that finds its outbox row stale deletes it.
   Reasons are in the last 07 entry.
 - Heartbeats, activity cancel, per-task deadline for non-blocking loops.
 - No cap on leaked workflow threads (user: counter and WARN are enough for now).
