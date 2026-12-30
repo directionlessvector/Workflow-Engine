@@ -152,4 +152,50 @@ class TransferScannerTest extends DbTest {
 
         assertEquals(0, matching.pending(TransferTask.WORKFLOW, "orders"));
     }
+
+    @Test
+    void aWorkflowTaskRowThatIsStaleWhenPolledIsDeletedNotRequeuedByEveryScan() throws Exception {
+        startWithoutPushing("order-1");
+        matching.push(history.loadTransferTasks(shards.shardIdOf("order-1")).get(0));
+        jdbc.update("UPDATE workflow_executions SET state = 1"); // the run closed before any worker polled
+        backdate();
+
+        assertTrue(service.pollWorkflowTask(new PollTaskRequest("orders", "w")).isEmpty(), "a stale task is not handed out");
+
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM transfer_tasks", Integer.class), "the stale row was deleted");
+        scanner.scanOnce();
+        assertEquals(0, matching.pending(TransferTask.WORKFLOW, "orders"), "nothing left for the scan to find");
+    }
+
+    @Test
+    void anActivityRowThatIsStaleWhenPolledIsDeletedNotRequeuedByEveryScan() throws Exception {
+        startWithoutPushing("order-1");
+        matching.push(history.loadTransferTasks(shards.shardIdOf("order-1")).get(0));
+        var wt = service.pollWorkflowTask(new PollTaskRequest("orders", "w")).orElseThrow();
+        service.completeWorkflowTask(new dev.dwe.common.api.RespondWorkflowTaskCompletedRequest(wt.taskToken(), java.util.List.of(
+                new dev.dwe.common.command.Command.ScheduleActivityTask("charge", TextNode.valueOf("in"),
+                        new dev.dwe.common.RetryPolicy(Duration.ofSeconds(1), 2.0, Duration.ofSeconds(30), 5),
+                        new dev.dwe.common.ActivityTimeouts(Duration.ofSeconds(10), Duration.ofSeconds(60)), "payments"))));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM transfer_tasks", Integer.class), "the activity task row");
+        jdbc.update("UPDATE workflow_executions SET state = 1");
+        backdate();
+
+        assertTrue(service.pollActivityTask(new PollTaskRequest("payments", "w")).isEmpty());
+
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM transfer_tasks", Integer.class), "the stale row was deleted");
+    }
+
+    @Test
+    void aTaskTakenByASecondPollerAfterARequeueStaysBeingStartedUntilBothHaveReleasedIt() throws Exception {
+        TransferTask task = startWithoutPushing("order-1");
+        matching.push(task);
+        matching.poll(TransferTask.WORKFLOW, "orders", Duration.ofSeconds(1)).orElseThrow(); // poller A
+        matching.push(task);                                                                  // A's start failed: requeued ...
+        matching.poll(TransferTask.WORKFLOW, "orders", Duration.ofSeconds(1)).orElseThrow(); // ... and poller B took it
+        matching.release(task);                                                               // A's finally runs
+
+        assertEquals(false, matching.pushIfAbsent(task), "B is still starting it: the scan must not queue a third copy");
+        matching.release(task);
+        assertEquals(true, matching.pushIfAbsent(task), "once both are done it may be queued again");
+    }
 }

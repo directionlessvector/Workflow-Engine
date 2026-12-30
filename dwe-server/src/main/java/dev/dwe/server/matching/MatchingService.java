@@ -40,14 +40,15 @@ public class MatchingService {
     private final java.util.Set<Integer> dropped = ConcurrentHashMap.newKeySet();
     /** Tasks sitting in a queue, and tasks a poller took whose start write has not finished: the scan skips both. */
     private final java.util.Set<Ref> queued = ConcurrentHashMap.newKeySet();
-    private final java.util.Set<Ref> beingStarted = ConcurrentHashMap.newKeySet();
+    /** A count, not a flag: a requeued task can be taken by a second poller before the first one's release runs. */
+    private final ConcurrentHashMap<Ref, Integer> beingStarted = new ConcurrentHashMap<>();
 
     private Queue queue(int kind, String taskQueue) {
         return queues.computeIfAbsent(new Key(kind, taskQueue), k -> new Queue());
     }
 
     /** Call after the transaction that created the task has committed, never before. */
-    public void push(TransferTask task) {
+    public synchronized void push(TransferTask task) { // synchronized with dropShard: no task lands in a queue the drop already swept
         if (dropped.contains(task.shardId())) {
             return;
         }
@@ -60,9 +61,9 @@ public class MatchingService {
      * The scan's push: queues the task unless it is already queued or a poller is starting it. Returns whether it queued.
      * Atomic with {@link #poll}'s hand-over, so a task is never in neither place while the scan looks.
      */
-    public boolean pushIfAbsent(TransferTask task) {
+    public synchronized boolean pushIfAbsent(TransferTask task) {
         Ref ref = Ref.of(task);
-        if (dropped.contains(task.shardId()) || queued.contains(ref) || beingStarted.contains(ref)) {
+        if (dropped.contains(task.shardId()) || queued.contains(ref) || beingStarted.containsKey(ref)) {
             return false;
         }
         push(task);
@@ -71,7 +72,7 @@ public class MatchingService {
 
     /** The poller that took {@code task} has finished with it: started it, found it stale, or requeued it. */
     public void release(TransferTask task) {
-        beingStarted.remove(Ref.of(task));
+        beingStarted.computeIfPresent(Ref.of(task), (r, n) -> n > 1 ? n - 1 : null);
     }
 
     /** Waits up to {@code timeout} for a task. Empty means the timeout passed. */
@@ -81,7 +82,7 @@ public class MatchingService {
         try {
             TransferTask task = q.tasks.poll(timeout.toNanos(), TimeUnit.NANOSECONDS);
             if (task != null) {
-                beingStarted.add(Ref.of(task)); // before it leaves `queued`: the scan always sees it in one of the two
+                beingStarted.merge(Ref.of(task), 1, Integer::sum); // before it leaves `queued`: the scan always sees it in one of the two
                 queued.remove(Ref.of(task));
             }
             return Optional.ofNullable(task);

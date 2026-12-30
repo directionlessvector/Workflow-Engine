@@ -129,7 +129,7 @@ public class ActivityService {
         Optional<ActivityRow> row = history.loadActivity(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId());
         if (state.isEmpty() || state.get().state() != ExecutionState.RUNNING || row.isEmpty()
                 || row.get().state() != ActivityRow.SCHEDULED) {
-            return Optional.empty(); // a stale outbox row: the activity moved on without it
+            return discardStale(shard, task); // a stale outbox row: the activity moved on without it
         }
         Event.ActivityTaskScheduled scheduled =
                 scheduledEvent(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId());
@@ -146,7 +146,7 @@ public class ActivityService {
             written = history.change(shard, new StateChange(
                     task.workflowId(), task.runId(), null, List.of(), List.of(task.taskId()), extras));
         } catch (ActivityConflictException lost) {
-            return Optional.empty();
+            return discardStale(shard, task);
         } catch (RuntimeException e) {
             matching.push(task); // it left matching before its start was written: do not lose it with this poll
             throw e;
@@ -350,6 +350,12 @@ public class ActivityService {
         } catch (ActivityConflictException | TimerGoneException decidedElsewhere) {
             discard(timer);
         }
+    }
+
+    /** The outbox row names an attempt that is no longer startable: delete it (fenced), or the transfer scan re-queues it every pass. */
+    private <T> Optional<T> discardStale(ShardContext shard, TransferTask task) {
+        history.change(shard, new StateChange(task.workflowId(), task.runId(), null, List.of(), List.of(task.taskId()), StateExtras.none()));
+        return Optional.empty();
     }
 
     private void discard(TimerTask timer) {

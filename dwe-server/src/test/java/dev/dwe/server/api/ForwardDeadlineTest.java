@@ -198,4 +198,32 @@ class ForwardDeadlineTest extends DbTest {
         assertEquals(1, accepted.get(), "an outcome that may be a commit is not retried by the forwarder");
         assertTrue(millis < 2_000, "answered after " + millis + " ms");
     }
+
+    @Test
+    void anOwnerThatSendsHeadersAndThenStallsTheBodyIsGivenUpOnWithinFiveSeconds() throws Exception {
+        silent = new ServerSocket(0);
+        var acceptor = new Thread(() -> {
+            try {
+                while (true) {
+                    var socket = silent.accept();
+                    socket.getInputStream().read(new byte[4096]);
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{".getBytes());
+                    socket.getOutputStream().flush(); // ninety-nine bytes never come
+                }
+            } catch (Exception closed) {
+                // the test is over
+            }
+        });
+        acceptor.setDaemon(true);
+        acceptor.start();
+        ownerAt("http://localhost:" + silent.getLocalPort());
+
+        long begin = System.nanoTime();
+        var response = rest.postForEntity("/api/workflows", start(), ErrorResponse.class);
+        long millis = (System.nanoTime() - begin) / 1_000_000;
+
+        assertEquals(503, response.getStatusCode().value());
+        assertNotNull(response.getHeaders().getFirst("Retry-After"));
+        assertTrue(millis <= 5_500, "the forward took " + millis + " ms; the bound is 5 s");
+    }
 }

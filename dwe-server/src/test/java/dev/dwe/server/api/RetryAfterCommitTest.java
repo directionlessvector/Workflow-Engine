@@ -125,4 +125,17 @@ class RetryAfterCommitTest extends DbTest {
 
         assertStaleAndNothingChanged("/api/activity-tasks/fail", request);
     }
+
+    @Test
+    void aRepeatedActivityCompleteIsStaleAndChangesNothing() {
+        start("req-1");
+        rest.postForEntity("/api/workflow-tasks/complete",
+                new RespondWorkflowTaskCompletedRequest(pollWorkflow().taskToken(), List.of(schedule())), String.class);
+        PollActivityTaskResponse activity = rest.postForEntity("/api/activity-tasks/poll", new PollTaskRequest("payments", "w"),
+                PollActivityTaskResponse.class).getBody();
+        var request = new dev.dwe.common.api.RespondActivityTaskCompletedRequest(activity.taskToken(), TextNode.valueOf("ok"));
+        assertEquals(HttpStatus.OK, rest.postForEntity("/api/activity-tasks/complete", request, String.class).getStatusCode());
+
+        assertStaleAndNothingChanged("/api/activity-tasks/complete", request);
+    }
 }

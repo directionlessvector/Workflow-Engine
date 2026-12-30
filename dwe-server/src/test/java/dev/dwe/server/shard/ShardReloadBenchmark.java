@@ -42,7 +42,7 @@ import org.springframework.test.context.TestPropertySource;
  * docs/07-progress.md as MISS: neither the target nor this measurement is adjusted to pass.
  */
 @Timeout(900)
-@TestPropertySource(properties = {"dwe.shard.count=1", "dwe.transfer.scan-interval=1h"})
+@TestPropertySource(properties = {"dwe.shard.count=1", "dwe.transfer.scan-enabled=false"})
 class ShardReloadBenchmark extends DbTest {
 
     private static final int SLEEPING = 400;

@@ -150,7 +150,7 @@ public class WorkflowService {
         for (int i = 0; i < CONFLICT_RETRIES; i++) {
             Optional<ExecutionState> loaded = history.loadExecution(task.shardId(), task.workflowId(), task.runId());
             if (loaded.isEmpty() || loaded.get().state() != ExecutionState.RUNNING) {
-                return Optional.empty();
+                return discardStale(shard, task);
             }
             ExecutionState state = loaded.get();
             WorkflowTaskStatus status = history.workflowTaskStatus(task.shardId(), task.workflowId(), task.runId());
@@ -158,7 +158,7 @@ public class WorkflowService {
             // re-delivers the one task that is failing.
             boolean retry = state.wtFailures() > 0;
             if (!status.pending() || status.scheduledEventId() != task.scheduledEventId() || (!retry && status.started())) {
-                return Optional.empty();
+                return discardStale(shard, task);
             }
             int attempt = state.wtFailures() + 1;
             Instant now = clock.instant();
@@ -388,6 +388,15 @@ public class WorkflowService {
             }
         }
         throw new IllegalStateException("history kept moving while timer " + timer.taskId() + " fired");
+    }
+
+    /**
+     * The outbox row names a task that is no longer startable. Delete it (fenced, one transaction), or the transfer scan
+     * would find it again every pass for as long as the workflow runs.
+     */
+    private <T> Optional<T> discardStale(ShardContext shard, TransferTask task) {
+        history.change(shard, new StateChange(task.workflowId(), task.runId(), null, List.of(), List.of(task.taskId()), StateExtras.none()));
+        return Optional.empty();
     }
 
     private void discard(TimerTask timer) {

@@ -113,7 +113,20 @@ class ShardForwarder {
             HttpRequest request = HttpRequest.newBuilder(owner.resolve(path)).timeout(Duration.ofNanos(remainingNanos))
                     .header("Content-Type", "application/json").header(FORWARDED, "1")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(body))).build();
-            return new Attempt(http.send(request, HttpResponse.BodyHandlers.ofByteArray()), false);
+            // HttpRequest.timeout bounds the headers, not the body: the future's own timeout bounds the whole exchange
+            var future = http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
+            try {
+                return new Attempt(future.get(remainingNanos, java.util.concurrent.TimeUnit.NANOSECONDS), false);
+            } catch (java.util.concurrent.TimeoutException late) {
+                future.cancel(true);
+                log.warn("forwarding to {} timed out, outcome unknown shard_id={}", owner, shardId);
+                return new Attempt(null, false);
+            } catch (java.util.concurrent.ExecutionException failed) {
+                if (failed.getCause() instanceof IOException io) {
+                    throw io;
+                }
+                throw new IllegalStateException(failed.getCause());
+            }
         } catch (java.net.ConnectException | java.net.http.HttpConnectTimeoutException e) {
             log.warn("forwarding to {} failed, not sent shard_id={}: {}", owner, shardId, e.toString());
             return new Attempt(null, true);

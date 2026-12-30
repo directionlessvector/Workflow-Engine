@@ -35,12 +35,15 @@ public class TransferScanner {
     private final Duration age;
     private final Duration interval;
     private Thread thread;
+    private boolean enabled; // set by the Spring constructor only; tests drive scanOnce() by hand
 
     @Autowired
     public TransferScanner(HistoryStore history, MatchingService matching, ShardManager shards,
             @Value("${dwe.transfer.scan-age:2s}") Duration age,
-            @Value("${dwe.transfer.scan-interval:1s}") Duration interval) {
+            @Value("${dwe.transfer.scan-interval:1s}") Duration interval,
+            @Value("${dwe.transfer.scan-enabled:true}") boolean enabled) {
         this(history, matching, shards::ownedShardIds, age, interval);
+        this.enabled = enabled;
     }
 
     public TransferScanner(HistoryStore history, MatchingService matching, Supplier<Set<Integer>> ownedShards,
@@ -69,8 +72,8 @@ public class TransferScanner {
 
     @PostConstruct
     void start() {
-        if (interval.isZero() || interval.isNegative() || interval.toHours() >= 1) {
-            return; // tests that drive scanOnce() by hand pass an hour
+        if (!enabled) {
+            return;
         }
         thread = Thread.ofPlatform().daemon().name("transfer-scanner").start(() -> {
             while (!Thread.currentThread().isInterrupted()) {
