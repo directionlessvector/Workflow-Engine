@@ -164,4 +164,11 @@ class ShardManagerTest extends DbTest {
     private String ownerOf(int shardId) {
         return jdbc.queryForObject("SELECT owner_id FROM shards WHERE shard_id = ?", String.class, shardId);
     }
+
+    @Test
+    void theRenewIntervalDefaultsToAThirdOfTheLeaseTtlSoShortLeasesStillRenewInTime() {
+        assertEquals(Duration.ofSeconds(10), ShardManager.renewIntervalFor(null, Duration.ofSeconds(30)));
+        assertEquals(Duration.ofSeconds(2), ShardManager.renewIntervalFor(null, Duration.ofSeconds(6)));
+        assertEquals(Duration.ofMillis(250), ShardManager.renewIntervalFor(Duration.ofMillis(250), Duration.ofSeconds(30)));
+    }
 }

@@ -113,6 +113,38 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 3 checkpoint A: shards and leases inside one process
+
+Built (commits `d04e299`, `402be88`, `e88d25e`, `36a75aa` and the A5 commit; plan `2026-12-30-phase-3.md`):
+- A1: fence is `FOR KEY SHARE`; acquire takes `SELECT ... FOR UPDATE` after an unlocked pre-check; renew is a plain
+  UPDATE with a lock timeout (ADR-023). `RenewNotBlockedByWriteTest` (3 tests) plus the Phase 1 negative controls.
+- A2: `LeaseRenewer` (renewal loop and a separate self-fence watchdog, timed from when the last successful renewal was sent),
+  `LeasePool` (own 2-connection pool). `LeaseRenewerTest` (8).
+- A3: `ShardRouter` (FNV-1a 64, vectors computed in Python), multi-shard `ShardManager`, fair share for one TTL after start,
+  shard-count guard (ADR-022). `ShardRouterTest`, `ShardManagerTest` (7).
+- A4: relinquish on fence rejection, rejected renewal or self-fence; per-shard drop in matching and timers; fenced timers are dropped,
+  not retried; `HistoryStore` refuses a lost shard before taking a connection (ADR-025). `RelinquishTest` (12).
+- A5: `RenewUnderLoadTest`; the e2e harness now starts the server with `--dwe.shard.count=4` (override `-Ddwe.test.shard-count`).
+- Default renew interval is a third of the lease TTL (it was a fixed 10 s, which would have lapsed an 8 s lease).
+
+Measured (this machine, one Testcontainers Postgres):
+- `RenewUnderLoadTest`: 8 writers each holding the fence 200 ms, a renewal every 250 ms. Real fence: 117 renewals in 30 s, none rejected,
+  slowest 35 ms on the first run and 9, 6, 25 ms on three more; limit set at 100 ms. Phase 1 fence (control): slowest 199 to 205 ms.
+- Full suite: common 87, server 197, sdk 74, examples 11; 0 failures.
+- `Phase2ExitTest` and the other e2e tests on four shards: 10 of 11 consecutive full e2e runs green, 1 failed (below).
+
+Broken / in flight:
+- One e2e run failed in `startDeployment`: the harness reported "server did not become healthy" after 90 s although the server log shows it
+  started and acquired four shards 1 s after launch. Cause not found. I added the last health response to the failure message and made the harness
+  kill a server whose start-up failed (before, it was left running). It did not recur in six further runs.
+- The mutations that bite for A1 to A4 are recorded in the test commits' history only, not in a table.
+- No exit criterion of Phase 3 is met yet; they need checkpoints B and C. Kafka is deferred to optional checkpoint D.
+- A standby server in a cluster (cluster size above 1) does not wait for a shard at start-up; a lone server still does.
+- `dwe.cluster.size` has no discovery: it is configuration.
+
+Next:
+- Review checkpoint A. Then checkpoint B (two servers, routing, owner discovery). Not started.
+
 ## 2026-12-30 — Phase 2, checkpoint C: the exit criteria with real processes
 
 Built `Phase2ExitTest` (7 tests) on the existing `E2eHarness`: the server's bootJar and the workers are OS

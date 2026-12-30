@@ -3,19 +3,18 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (Phase 2 complete; README and `docs/08` brought up to date in `d033ff7`; waiting for your review before Phase 3)
+**Last updated:** 2026-12-30 (Phase 3 checkpoint A built; stopped for your review)
 
 ## What we are doing
-Phase 2 (determinism detection, retries, timers, workflow-task failure), now complete. Plan:
-`docs/superpowers/plans/2026-12-29-phase-2.md`. Three checkpoints, stop for review after each.
-**Now: checkpoints A, B and C are built. Phase 2 is complete; Phase 3 has not been started.**
+Phase 3 (sharding, leases, failover). Plan: `docs/superpowers/plans/2026-12-30-phase-3.md` (approved with five changes).
+Checkpoints A, B, C, then optional D (Kafka). **Checkpoint A is built; B has not started.**
 
 ## Code area in focus
-- Just finished: `dwe-server` (`ActivityService`, `WorkflowService`, `TimerService`, `TimerProcessor`,
-  `HistoryStore.change`/`StateExtras`, V2 migration), SDK worker failure reporting, `Activity` API.
-- Just finished: `dwe-examples` (`scenario/`, `WorkerMain --broken`), `E2eHarness` (restartable server), `Phase2ExitTest`.
-- Docs: `README.md` and `docs/08-interview-notes.md` match the tests (pitch has only proven claims; marker answer says SDK and command-applier tests only; Kafka and AWS still planned).
-- Next: nothing until the user decides; Phase 3 (sharding, leases, fencing) is the next phase.
+- Just finished: `ShardManager` (multi-shard, fair share), `ShardRouter`, `LeaseRenewer`, `LeasePool`, relinquish in
+  `MatchingService`/`TimerProcessor`/`HistoryStore`; fence is `FOR KEY SHARE` (ADR-022, 023, 025).
+- Tests: `RenewNotBlockedByWriteTest`, `LeaseRenewerTest`, `ShardRouterTest`, `ShardManagerTest`, `RelinquishTest`, `RenewUnderLoadTest`;
+  e2e harness runs on 4 shards.
+- Next: nothing until the user reviews A. Then B: two servers, `owner_address` (V3), forwarding, topology.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
@@ -29,6 +28,8 @@ Phase 2 (determinism detection, retries, timers, workflow-task failure), now com
   5 of 5 consecutive full e2e runs green after fixing a flaky test (see the last 07 entry). 331 tests, 0 failures.
 
 ## Not done / open
+- Unexplained e2e flake (1 of 11 runs): harness "server did not become healthy" though the server had started. Diagnostics added; see the last 07 entry.
+- Phase 3 exit criteria are all still open; Kafka deferred to checkpoint D.
 - Known and not fixed: an event landing between `completeWorkflowTask`'s in-flight check and its append drops the
   worker's answer and costs about 11 s (task timeout plus backoff). Pinned by `EventLandsDuringCompletionTest`.
 - Not proven end to end: schedule-to-start expiry, `sideEffect` markers (SDK tests and the server command applier only; no real server and worker run).
@@ -45,4 +46,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user. Do not start Phase 3 unasked.
+Wait for the user to review checkpoint A. Do not start checkpoint B unasked. Commits after `9b448ff` are not pushed.

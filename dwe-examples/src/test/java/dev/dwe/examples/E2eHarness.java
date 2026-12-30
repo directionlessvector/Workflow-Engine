@@ -60,7 +60,9 @@ final class E2eHarness implements AutoCloseable {
                 "--spring.datasource.url=" + postgres.getJdbcUrl(),
                 "--spring.datasource.username=" + postgres.getUsername(),
                 "--spring.datasource.password=" + postgres.getPassword(),
-                "--dwe.matching.poll-timeout=" + serverPollTimeout.toMillis() + "ms"));
+                "--dwe.matching.poll-timeout=" + serverPollTimeout.toMillis() + "ms",
+                // Phase 3: every end-to-end test runs on several shards unless the run says otherwise
+                "--dwe.shard.count=" + System.getProperty("dwe.test.shard-count", "4")));
         command.addAll(extraServerArgs);
         serverCommand = List.copyOf(command);
         startServer();
@@ -163,19 +165,22 @@ final class E2eHarness implements AutoCloseable {
     private void awaitHealthy() throws Exception {
         HttpClient http = HttpClient.newHttpClient();
         long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+        String last = "no response";
         while (System.nanoTime() < deadline) {
             try {
-                var response = http.send(HttpRequest.newBuilder(serverUri.resolve("/actuator/health")).build(),
-                        HttpResponse.BodyHandlers.ofString());
+                var response = http.send(HttpRequest.newBuilder(serverUri.resolve("/actuator/health"))
+                        .timeout(Duration.ofSeconds(10)).build(), HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() == 200 && response.body().contains("UP")) {
                     return;
                 }
+                last = "HTTP " + response.statusCode() + " " + response.body();
             } catch (IOException notYet) {
-                // still starting
+                last = notYet.toString(); // still starting, or something worse: kept for the failure message
             }
             Thread.sleep(250);
         }
-        throw new AssertionError("the server did not become healthy; see " + logDir.toAbsolutePath());
+        server.destroyForcibly(); // the caller never got a harness to close
+        throw new AssertionError("the server did not become healthy (last: " + last + "); see " + logDir.toAbsolutePath());
     }
 
     private static String java() {

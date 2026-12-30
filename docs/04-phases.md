@@ -169,6 +169,11 @@ allowed to expire before the next worker starts; that wait is a precondition, ne
 - Shard reload on acquisition: rebuild timer wheel, resume transfer scan from ack level
 - Kafka for task transfer, keyed by `shard_id`, with the outbox scan as backstop
 
+**Status (2026-12-30).** Checkpoint A of `docs/superpowers/plans/2026-12-30-phase-3.md` is built: the `FOR KEY SHARE`
+fence with a `FOR UPDATE` acquire (ADR-023), a renewal loop with the self-fence, FNV-1a routing over a fixed shard
+count and fair share (ADR-022), relinquishing a lost shard (ADR-025), and the Phase 2 end-to-end tests on four shards.
+No exit criterion below is met yet: they need a second server (checkpoint B) and failover (checkpoint C).
+
 **Exit criteria.**
 1. **The split-brain test.** `SIGSTOP` the shard owner, let a second process acquire
    the lease, `SIGCONT` the first, and assert its write is rejected with the stale

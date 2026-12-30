@@ -64,12 +64,17 @@ public class ShardManager {
             @Value("${dwe.shard.count:1}") int shardCount,
             @Value("${dwe.cluster.size:1}") int clusterSize,
             @Value("${dwe.shard.lease-ttl:30s}") Duration leaseTtl,
-            @Value("${dwe.shard.renew-interval:10s}") Duration renewInterval,
+            @Value("${dwe.shard.renew-interval:#{null}}") Duration renewInterval,
             @Value("${dwe.shard.acquire-interval:1s}") Duration acquireInterval,
             @Value("${dwe.shard.self-fence:true}") boolean selfFence,
             @Value("${dwe.shard.acquire-give-up:60s}") Duration acquireGiveUp) {
         this(bootstrap, leases, history, matching, timers, runDispatcher, shardCount, clusterSize, leaseTtl,
-                renewInterval, acquireInterval, selfFence, acquireGiveUp, System::nanoTime);
+                renewIntervalFor(renewInterval, leaseTtl), acquireInterval, selfFence, acquireGiveUp, System::nanoTime);
+    }
+
+    /** Unset means a third of the TTL: three tries before the self-fence at five sixths. */
+    static Duration renewIntervalFor(Duration configured, Duration leaseTtl) {
+        return configured != null ? configured : leaseTtl.dividedBy(3);
     }
 
     /** For tests: the clock is injectable so the start-up window can be crossed without waiting. */
