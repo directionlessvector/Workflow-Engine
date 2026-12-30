@@ -47,10 +47,13 @@ public final class Main {
                 boolean ok = v.violations().isEmpty() && v.quiescent();
                 System.out.printf("seed=%d runs=%d steps=%d ms=%d completed=%d failed=%d %s%n", seed, v.runs(), v.steps(),
                         v.millis(), v.completed(), v.failed(), ok ? "ok" : "FAILED");
+                if (Boolean.parseBoolean(a.getOrDefault("hashes", "false"))) {
+                    System.out.println("  fingerprint=" + v.fingerprint() + " trace=" + v.traceHash());
+                }
                 if (!ok) {
                     failures++;
                     System.out.println("  quiescent=" + v.quiescent());
-                    v.violations().stream().limit(10).forEach(x -> System.out.println("  " + x));
+                    v.violations().stream().limit(Boolean.parseBoolean(a.getOrDefault("hashes", "false")) ? 1000 : 10).forEach(x -> System.out.println("  " + x));
                     System.out.println("  last steps:");
                     v.traceTail().stream().skip(Math.max(0, v.traceTail().size() - 12)).forEach(l -> System.out.println("    " + l));
                     System.out.println("  reproduce: ./gradlew :dwe-sim:sim --args=\"--seed " + seed + " --workflows " + workflows

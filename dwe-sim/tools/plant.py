@@ -29,6 +29,17 @@ MUTATIONS = {
     "activity-row-skipped": (S + "history/CommandApplier.java", [
         ("tasks.add(new NewTransferTask(TransferTask.ACTIVITY, eventId, queue));", "// planted: no outbox row"),
     ], None, "an ActivityTaskScheduled event with no outbox row (invariant 3)"),
+    # Defence in depth: this one alone is masked by the compare-and-set in HistoryStore (UPDATE ... AND attempt = ?), so it is NOT a bug the sim can see.
+    "attempt-check-removed": (S + "service/ActivityService.java", [
+        ("if (row.state() != ActivityRow.STARTED || row.attempt() != token.attempt()) {", "if (row.state() != ActivityRow.STARTED) {"),
+    ], None, "requireAttempt no longer compares the attempt (masked by the row compare-and-set)"),
+    # Both layers gone: a completion trusts the row's current attempt instead of the token's, so a stale attempt's answer
+    # closes whichever attempt is in flight. Reachable only when a late answer arrives while the next attempt is STARTED.
+    "stale-attempt-accepted": (S + "service/ActivityService.java", [
+        ("if (row.state() != ActivityRow.STARTED || row.attempt() != token.attempt()) {", "if (row.state() != ActivityRow.STARTED) {"),
+        ("                                .withTransitions(close(token))\n",
+         "                                .withTransitions(new ActivityTransition(token.scheduledEventId(), ActivityRow.STARTED, row.attempt(), ActivityRow.CLOSED, row.attempt(), null, null))\n"),
+    ], None, "a late answer for an earlier attempt completes the attempt now in flight"),
 }
 
 
@@ -39,7 +50,7 @@ def main():
             print(f"{k}: {v[3]}")
         return
     name = a[0]
-    opts = {"seeds": "1-40", "workflows": "100", "servers": "2", "shards": "3", "rules": ""}
+    opts = {"seeds": "1-40", "workflows": "100", "servers": "2", "shards": "3", "rules": "", "stop": "true", "hashes": "false"}
     for i in range(1, len(a) - 1, 2):
         opts[a[i].lstrip("-")] = a[i + 1]
     path, edits, rules, _ = MUTATIONS[name]
@@ -51,7 +62,7 @@ def main():
     for old, new in edits:
         assert patched.count(old) == 1, f"{name}: expected one match for {old[:60]!r}, found {patched.count(old)}"
         patched = patched.replace(old, new)
-    args = f"--seeds {opts['seeds']} --workflows {opts['workflows']} --servers {opts['servers']} --shards {opts['shards']} --stop-at-first true"
+    args = f"--seeds {opts['seeds']} --workflows {opts['workflows']} --servers {opts['servers']} --shards {opts['shards']} --stop-at-first {opts['stop']} --hashes {opts['hashes']}"
     if opts["rules"]:
         rules = opts["rules"].split(",")  # one checker alone: which checker sees this bug?
     if rules:
@@ -73,14 +84,21 @@ def main():
         print((r.stderr or out)[-1500:])
         sys.exit(2)
     caught = re.search(r"seed=(\d+) .*FAILED", out)
-    seen = sorted({l.split()[0] for l in out.splitlines() if re.match(r"  (I\d|O1|SIM)", l)})
+    failing = re.findall(r"seed=(\d+) .*FAILED", out)
+    if opts["stop"] != "true":
+        print(f"{name}: workflows={opts['workflows']} seeds={opts['seeds']}: {len(failing)} failing seeds: {','.join(failing)}")
+    seen = sorted({l.split()[0] for l in out.splitlines() if re.match(r"  (I\d|O1|SIM|STALE)", l)})
     print(f"{name}: " + (f"caught by seed {caught.group(1)} (rules seen: {','.join(seen)})" if caught else "NOT CAUGHT in " + opts["seeds"]))
     for line in out.splitlines():
-        if re.match(r"  (I\d|O1|SIM)", line):
+        if re.match(r"  (I\d|O1|SIM|STALE)", line):
             print(line[:300])
             shown = locals().get("shown", 0) + 1
             if shown >= 3:
                 break
+    if opts["hashes"] == "true":
+        for line in out.splitlines():
+            if "fingerprint=" in line or re.match(r"  (I\d|O1|SIM|STALE) ", line) or line.startswith("seed="):
+                print("PROOF " + re.sub(r" ms=\d+", "", line))
     print(out.splitlines()[-2] if len(out.splitlines()) > 1 else out)
 
 
