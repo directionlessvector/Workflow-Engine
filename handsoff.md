@@ -3,17 +3,26 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (Phase 3 checkpoint B built; stopped for your review)
+**Last updated:** 2026-12-30 (checkpoint B reviewed; two review fixes and checkpoint C instructed, not yet started)
 
 ## What we are doing
 Phase 3 (sharding, leases, failover). Plan: `docs/superpowers/plans/2026-12-30-phase-3.md`.
-Checkpoints A and B are built; **C (failover, scan, split-brain test) has not started.** Optional D (Kafka) is deferred.
+Checkpoints A and B are built and B is reviewed (head `e20590e`); **C (failover, scan, split-brain test) has not started.** Optional D (Kafka) is deferred.
 
 ## Code area in focus
 - Just finished: `OwnerDirectory`, `ShardForwarder`, `TopologyController` (server); topology-aware `Worker`, retrying `DweClient.startWorkflow` (SDK);
   N-server `E2eHarness`, `TwoServerTest` (ADR-024).
 - Review fixes done first: `FOR SHARE NOWAIT` probe restored; self-fence timed from before the acquire.
-- Next: nothing until the user reviews B. Then C1 (transfer scan), C2 (failover/reload timing), C3 (split-brain test).
+- Next: two review fixes first, each with a failing test before the change, committed separately:
+  1. Worker and `DweClient` take several seed addresses; topology reads and `startWorkflow` try the seeds and every owner seen
+     so far until one answers (today topology is read only from the seed). Test: first seed dead, ownership moves to a server
+     the worker has not polled, the worker finds it.
+  2. `ShardForwarder`: the whole forward (sends and retries) must end within 5 s with backoff, then 503 + `Retry-After`
+     (plan Q1). Test with an owner that accepts the connection and never answers. Check that retrying a request the owner
+     may already have committed is safe for start, complete and fail.
+- Then checkpoint C (C1-C6) only, stop at STOP C, do not start D. Failover tests kill each server in turn, including the
+  worker's first seed. Report every benchmark number as measured, with machine and run count; a missed target is MISS,
+  never change the target or measurement. Run `requesting-code-review` on the checkpoint diff before reporting.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
@@ -47,4 +56,5 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user to review checkpoint B. Do not start checkpoint C unasked. Commits after `9b448ff` are not pushed.
+Start with the two review fixes above (red test first, separate commits), then checkpoint C per the plan. Read CLAUDE.md,
+handsoff.md and the Phase 3 plan first; graphify before reading code. Commits after `9b448ff` are not pushed.
