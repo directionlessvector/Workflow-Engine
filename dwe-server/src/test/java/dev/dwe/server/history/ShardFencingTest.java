@@ -103,7 +103,7 @@ class ShardFencingTest extends DbTest {
         }
     }
 
-    /** Pins the fence as a shared lock (FOR KEY SHARE, ADR-023) against someone swapping it for FOR UPDATE to "fix" a slowdown. */
+    /** Pins the fence at FOR KEY SHARE (ADR-023): any stronger mode (FOR NO KEY UPDATE, FOR UPDATE) blocks this FOR SHARE probe. */
     @Test
     void theFenceIsASharedLockSoOtherSharersAreNotBlocked() throws Exception {
         var gate = new PausableDataSource(dataSource);
@@ -118,9 +118,10 @@ class ShardFencingTest extends DbTest {
         pause.awaitReached();
         try (var c = dataSource.getConnection()) {
             c.setAutoCommit(false);
-            // NOWAIT throws at once if A holds anything stronger than a share lock.
+            // FOR SHARE conflicts with FOR NO KEY UPDATE and FOR UPDATE but not with FOR KEY SHARE, so NOWAIT
+            // throws at once if A holds anything stronger than the key-share fence (ADR-023).
             assertTrue(c.createStatement()
-                    .executeQuery("SELECT range_id FROM shards WHERE shard_id = 0 FOR KEY SHARE NOWAIT")
+                    .executeQuery("SELECT range_id FROM shards WHERE shard_id = 0 FOR SHARE NOWAIT")
                     .next());
             c.rollback();
         } finally {
