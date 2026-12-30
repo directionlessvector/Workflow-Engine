@@ -130,4 +130,44 @@ class WorkflowTaskFailureTest extends ServiceTest {
 
         assertThrows(StaleTaskException.class, () -> fail(task));
     }
+
+    // ---------------------------------------------------- attempt numbers on workflow tasks
+
+    @Test
+    void everyDeliveryOfAWorkflowTaskCarriesItsAttemptNumber() throws Exception {
+        var first = pollWorkflow();
+        fail(first);
+        advance(Duration.ofSeconds(1));
+        var second = pollWorkflow();
+
+        assertEquals(1, first.taskToken().attempt());
+        assertEquals(2, second.taskToken().attempt());
+        assertEquals(first.taskToken().scheduledEventId(), second.taskToken().scheduledEventId(), "same task, new delivery");
+    }
+
+    @Test
+    void theWorkerThatTimedOutCannotCompleteOrFailTheTaskAfterItWasRedelivered() throws Exception {
+        var slow = pollWorkflow();
+        advance(Duration.ofSeconds(10)); // the task timeout: the first delivery is given up on
+        advance(Duration.ofSeconds(1));
+        var retry = pollWorkflow();
+
+        assertThrows(StaleTaskException.class, () -> completeWorkflow(slow, new Command.CompleteWorkflowExecution(null)));
+        assertThrows(StaleTaskException.class, () -> fail(slow));
+        assertEquals(ExecutionState.RUNNING, count("SELECT state FROM workflow_executions"), "the old worker changed nothing");
+        completeWorkflow(retry, new Command.CompleteWorkflowExecution(null));
+        assertEquals(ExecutionState.COMPLETED, count("SELECT state FROM workflow_executions"));
+    }
+
+    @Test
+    void noAnswerIsAcceptedWhileTheTaskIsInBackoff() throws Exception {
+        var task = pollWorkflow();
+        fail(task); // now waiting for the retry timer
+
+        assertThrows(StaleTaskException.class, () -> completeWorkflow(task, new Command.CompleteWorkflowExecution(null)));
+        assertThrows(StaleTaskException.class, () -> fail(task));
+
+        assertEquals(1, wtFailures(), "a refused answer must not move the failure count");
+        assertEquals(1, count("SELECT count(*) FROM timer_tasks WHERE kind = 7"), "or disturb the retry timer");
+    }
 }

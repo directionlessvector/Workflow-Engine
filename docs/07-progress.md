@@ -110,6 +110,35 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 2, checkpoint B fixes: three bugs and the fencing audit
+
+Found by reading checkpoint B, reproduced first (6 red tests), then fixed:
+1. **Workflow tasks had no attempt number.** After a timeout and redelivery the old worker's completion or
+   failure was accepted (tail event was `WorkflowTaskTimedOut`, `wt_failures > 0`), and so was any answer
+   during backoff. The token now carries `wt_failures + 1`; `loadInFlight` refuses a mismatch. Red: token
+   attempt was 0 and both stale answers were accepted. Green: 3 tests in `WorkflowTaskFailureTest`.
+2. **`fireWorkflowTaskRetry` lost the retry on `HistoryConflictException`:** it deleted the timer row and
+   rethrew, so the redelivery never happened. It now lets the exception propagate (the transaction already
+   rolled back, the row is intact, the processor retries). Red: timer row count 0. Green:
+   `aRetryThatLosesARaceKeepsItsTimerRowAndIsDeliveredOnTheNextAttempt` (real conflict from the real
+   database; the spy only injects the interleaving).
+3. **Polled tasks were lost if the start write threw:** the task had left matching but its Started was not
+   written, so only a restart recovered it. Both polls now push the task back and rethrow. Requeueing puts
+   it at the tail of its queue (FIFO position is not preserved). Red: "no task was available" for both.
+   Green: two tests in `PollAndRetryFailureTest`.
+
+Audit (CLAUDE.md 2a, with graphify): `callers HistoryStore.fence` shows exactly `startLocked`,
+`appendLocked`, `changeLocked`; the 13 write statements in `HistoryStore` are reached only through those
+three (`callers` on `insertExecution`, `appendEvent`, `insertTransferTask`, `applyExtras`). Every production
+caller of `start`/`append`/`change` is in `WorkflowService` or `ActivityService`. Only `HistoryStore`,
+`ShardBootstrap` and `ShardLeaseRepository` import `DataSource`; the latter two write `shards` only (create
+the rows; the lease itself). Observation, not a bug: fencing is a convention of the three `*Locked` methods,
+not enforced by structure; a new write path that skipped `fence()` would pass review only if someone noticed.
+
+Verified: `./gradlew clean test`: 314 tests, 0 failures, 0 skipped (common 87, server 149, sdk 74, examples 4).
+
+Next: code review of 5d54641..HEAD (findings below, not yet fixed), then checkpoint C on approval.
+
 ## 2026-12-30 — Phase 2, checkpoint B: server (activity state machine, timers, task failure)
 
 Also this session: replay compares payload numbers by value (`5d54641`). A long, float or BigDecimal

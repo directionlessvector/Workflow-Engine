@@ -3,7 +3,7 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (checkpoint B built, waiting for review)
+**Last updated:** 2026-12-30 (checkpoint B fixes and audit done; code review findings pending your decision)
 
 ## What we are doing
 Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
@@ -18,7 +18,8 @@ Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
 - Checkpoint A (`0ad9fc0`), numbers-by-value fix (`5d54641`), checkpoint B (this commit).
-- 308 tests, 0 failures. ADR-018, 019, 020.
+- Three checkpoint B bugs fixed with red-first tests (workflow-task attempt in the token, lost retry timer on
+  conflict, task requeued if the start write fails); fencing audit clean. 314 tests, 0 failures. ADR-018, 019, 020.
 
 ## Not done / open
 - Checkpoint C (tests 14 to 19): non-determinism e2e, always-failing activity, sleep survives a worker
@@ -36,4 +37,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user's review of checkpoint B, then build checkpoint C and stop.
+Decide what to do with the code review findings (see the last 07 entry / the session report), then build checkpoint C and stop.

@@ -106,7 +106,13 @@ public class ActivityService {
                 return Optional.empty();
             }
             TransferTask task = polled.get();
-            Optional<PollActivityTaskResponse> response = start(task, request.workerId());
+            Optional<PollActivityTaskResponse> response;
+            try {
+                response = start(task, request.workerId());
+            } catch (RuntimeException e) {
+                matching.push(task); // it left matching before its start was written: do not lose it with this poll
+                throw e;
+            }
             if (response.isPresent()) {
                 return response;
             }

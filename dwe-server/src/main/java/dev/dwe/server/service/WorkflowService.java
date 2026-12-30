@@ -122,39 +122,58 @@ public class WorkflowService {
                 return Optional.empty();
             }
             TransferTask task = polled.get();
-            ShardContext shard = shards.shardFor(task.workflowId());
-            Optional<ExecutionState> loaded = history.loadExecution(task.shardId(), task.workflowId(), task.runId());
-            if (loaded.isEmpty() || loaded.get().state() != ExecutionState.RUNNING) {
-                continue;
-            }
-            ExecutionState state = loaded.get();
-            boolean retry = state.wtFailures() > 0;
-            // A first delivery is only startable if it is the task scheduled last; a retry re-delivers the
-            // one pending task, and while it is failing no other can have been scheduled.
-            if (!retry && state.nextEventId() != task.scheduledEventId() + 1) {
-                continue;
-            }
-            Instant now = clock.instant();
-            StateExtras extras = StateExtras.none().withNewTimers(new NewTimer(
-                    TimerTask.WORKFLOW_TASK_TIMEOUT, now.plus(taskTimeout), task.scheduledEventId(), state.wtFailures() + 1));
+            Optional<PollWorkflowTaskResponse> response;
             try {
-                if (retry) {
-                    push(history.change(shard, new StateChange(task.workflowId(), task.runId(), state.nextEventId(),
-                            List.of(), List.of(task.taskId()), extras.withWtFailures(state.wtFailures(), state.wtFailures()))));
-                } else {
-                    push(history.append(shard, new AppendRequest(task.workflowId(), task.runId(), state.nextEventId(),
-                            List.of(new Event.WorkflowTaskStarted(
-                                    state.nextEventId(), now, task.scheduledEventId(), request.workerId())),
-                            List.of(), List.of(task.taskId()), null, extras)));
-                }
-            } catch (HistoryConflictException moved) {
-                continue; // the history moved under this task: it is stale
+                response = startWorkflowTask(task, request.workerId());
+            } catch (RuntimeException e) {
+                matching.push(task); // it left matching before its start was written: do not lose it with this poll
+                throw e;
             }
-            List<Event> events = history.readHistory(task.shardId(), task.workflowId(), task.runId());
-            return Optional.of(new PollWorkflowTaskResponse(
-                    new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId(), 0),
-                    state.workflowType(), events));
+            if (response.isPresent()) {
+                return response;
+            }
         }
+    }
+
+    /**
+     * Starts (or re-delivers) the task. Empty means the outbox row was stale and is dropped. The token
+     * carries the delivery's attempt number, {@code wt_failures + 1}, so an answer from an earlier
+     * delivery, or one that arrives while the task is in backoff, can be refused.
+     */
+    private Optional<PollWorkflowTaskResponse> startWorkflowTask(TransferTask task, String workerId) {
+        ShardContext shard = shards.shardFor(task.workflowId());
+        Optional<ExecutionState> loaded = history.loadExecution(task.shardId(), task.workflowId(), task.runId());
+        if (loaded.isEmpty() || loaded.get().state() != ExecutionState.RUNNING) {
+            return Optional.empty();
+        }
+        ExecutionState state = loaded.get();
+        boolean retry = state.wtFailures() > 0;
+        // A first delivery is only startable if it is the task scheduled last; a retry re-delivers the
+        // one pending task, and while it is failing no other can have been scheduled.
+        if (!retry && state.nextEventId() != task.scheduledEventId() + 1) {
+            return Optional.empty();
+        }
+        int attempt = state.wtFailures() + 1;
+        Instant now = clock.instant();
+        StateExtras extras = StateExtras.none().withNewTimers(new NewTimer(
+                TimerTask.WORKFLOW_TASK_TIMEOUT, now.plus(taskTimeout), task.scheduledEventId(), attempt));
+        try {
+            if (retry) {
+                push(history.change(shard, new StateChange(task.workflowId(), task.runId(), state.nextEventId(),
+                        List.of(), List.of(task.taskId()), extras.withWtFailures(state.wtFailures(), state.wtFailures()))));
+            } else {
+                push(history.append(shard, new AppendRequest(task.workflowId(), task.runId(), state.nextEventId(),
+                        List.of(new Event.WorkflowTaskStarted(
+                                state.nextEventId(), now, task.scheduledEventId(), workerId)),
+                        List.of(), List.of(task.taskId()), null, extras)));
+            }
+        } catch (HistoryConflictException moved) {
+            return Optional.empty(); // the history moved under this task: it is stale
+        }
+        List<Event> events = history.readHistory(task.shardId(), task.workflowId(), task.runId());
+        return Optional.of(new PollWorkflowTaskResponse(
+                new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId(), attempt),
+                state.workflowType(), events));
     }
 
     /** The task is in flight if it was started and nothing has answered it. */
@@ -212,6 +231,12 @@ public class WorkflowService {
         List<Event> events = history.readHistory(token.shardId(), token.workflowId(), token.runId());
         if (state.state() != ExecutionState.RUNNING || !inFlight(state, events, token.scheduledEventId())) {
             throw new StaleTaskException("workflow task " + token.scheduledEventId() + " is not the task in flight");
+        }
+        // The delivery in flight is attempt wt_failures + 1. An earlier delivery's worker (timed out, then
+        // redelivered) and any answer while the task is in backoff carry an older number.
+        if (token.attempt() != state.wtFailures() + 1) {
+            throw new StaleTaskException("workflow task " + token.scheduledEventId() + " attempt " + token.attempt()
+                    + " is not the delivery in flight (attempt " + (state.wtFailures() + 1) + ")");
         }
         return state;
     }
@@ -298,12 +323,11 @@ public class WorkflowService {
                     List.of(new NewTransferTask(TransferTask.WORKFLOW, timer.startedEventId(), state.get().taskQueue())),
                     List.of(), StateExtras.none().withConsumedTimers(timer.taskId())
                             .withWtFailures(state.get().wtFailures(), state.get().wtFailures()))));
-        } catch (HistoryConflictException | TimerGoneException moved) {
-            discard(timer);
-            if (moved instanceof HistoryConflictException) {
-                throw (HistoryConflictException) moved; // the processor will bring it back
-            }
+        } catch (TimerGoneException handled) {
+            return; // someone else already re-delivered it
         }
+        // A HistoryConflictException propagates on purpose: the transaction rolled back, so the timer row is
+        // intact, and the processor retries the handler after its delay. Deleting the row here would lose the retry.
     }
 
     /** USER_TIMER: record that it fired and wake the workflow. */
