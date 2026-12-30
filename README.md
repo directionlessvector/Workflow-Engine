@@ -15,8 +15,7 @@ when servers crash, restart, or time out halfway through.
 > cache (Phase 5), load results and the AWS deployment (Phase 6), Kafka. Every number on this page is
 > `TBD` until a run produces it. See [Status](#status).
 
-**Stack:** Java 21 · Spring Boot 3 · PostgreSQL (built) · Kafka (planned, Phase 3, on the
-cut list) · AWS (ECS, MSK, RDS, S3) and Terraform (planned, Phase 6, on the cut list)
+**Stack:** Java 21 · Spring Boot 3 · PostgreSQL (built) · Kafka (planned; deferred from Phase 3, not cut: ADR-027) · AWS (ECS, MSK, RDS, S3) and Terraform (planned, Phase 6, on the cut list)
 
 ---
 
@@ -64,7 +63,7 @@ crash never happened.
 
 ## Architecture at a glance
 
-*Built for a single shard: frontend API, history, in-process matching, timer processor and worker. Multiple shards and failover are Phase 3; Kafka task transfer is planned.*
+*Built: frontend API, sharded history with leases and fencing, owner-local matching, timer processor, workers that find every owner, failover. Kafka task transfer is planned (deferred, ADR-027); the outbox scan is the delivery backstop.*
 
 ```
             ┌──────────────┐        ┌──────────────┐        ┌──────────────┐
@@ -170,7 +169,7 @@ in `docs/superpowers/plans/` and the durable outcome of each plan is logged in
 Works today (Phases 0 to 2):
 
 ```bash
-docker compose up -d postgres             # Postgres 16; Kafka arrives with Phase 3
+docker compose up -d postgres             # Postgres 16; Kafka is planned, not built
 ./gradlew :dwe-server:bootRun             # server on :8080, GET /actuator/health
 ./gradlew test                            # needs Docker; includes the end-to-end and worker-kill tests
 ./gradlew :dwe-examples:test --tests '*WorkerKillTest'   # Phase 1 exit: kill a worker between activities

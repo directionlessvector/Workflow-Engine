@@ -167,7 +167,7 @@ allowed to expire before the next worker starts; that wait is a precondition, ne
   its session killed within 10 s, and failover completes without waiting on its lock
 - Stale-owner self-shutdown on fencing rejection
 - Shard reload on acquisition: rebuild timer wheel, resume transfer scan from ack level
-- Kafka for task transfer, keyed by `shard_id`, with the outbox scan as backstop
+- Kafka for task transfer, keyed by `shard_id`, with the outbox scan as backstop. **Deferred, not cut (ADR-027):** the scan is built; the broker is not
 
 **Status (2026-12-30).** Checkpoint A of `docs/superpowers/plans/2026-12-30-phase-3.md` is built: the `FOR KEY SHARE`
 fence with a `FOR UPDATE` acquire (ADR-023), a renewal loop with the self-fence, FNV-1a routing over a fixed shard
@@ -175,7 +175,7 @@ count and fair share (ADR-022), relinquishing a lost shard (ADR-025), and the Ph
 Checkpoint B is built too: two servers over one database, forwarding to the shard owner, worker polling by topology (ADR-024),
 and `Phase2ExitTest` exits 1 to 6 on a two-server cluster. Checkpoint C is built: failover, the transfer scan (ADR-026), the split-brain test, frozen-owner tests,
 kill-each-server tests, and the reload benchmark. Exit 1 is met (`SplitBrainTest`, `FrozenOwnerTest`) and exit 2 is met on the developer machine (p99 3.0 to 3.7 ms over 200 reloads of 1,000
-executions; see `07-progress.md`). Exit 3 is covered in its scan form (`TransferScannerTest`, `FailoverCompletesWorkflowsTest`); the Kafka broker-kill test waits on checkpoint D.
+executions; see `07-progress.md`). Exit 3 is met in its amended scan form (ADR-027: `TransferScannerTest`, `FailoverCompletesWorkflowsTest`); Kafka and the broker-kill test are deferred, not cut. **Phase 3 is closed.**
 
 **Exit criteria.**
 1. **The split-brain test.** `SIGSTOP` the shard owner, let a second process acquire
@@ -183,7 +183,7 @@ executions; see `07-progress.md`). Exit 3 is covered in its scan form (`Transfer
    `range_id` visible in the logs. Screenshot this for the README.
 2. Shard reload after failover completes in under 500 ms p99 for 1,000 live executions,
    with the number recorded.
-3. Killing the Kafka broker does not lose tasks — the outbox scan recovers them.
+3. Killing the Kafka broker does not lose tasks — the outbox scan recovers them. **Amended by ADR-027:** a lost delivery path loses no tasks, the scan recovers them. The broker-kill form returns with Kafka.
 
 ---
 

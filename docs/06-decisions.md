@@ -778,3 +778,23 @@ was lost while the process lived. Phase 3 also promised a reload time (exit 2) a
 
 **Consequence.** No §1 invariant changes. The scan only pushes in memory from rows that exist; it writes nothing, except the stale-row delete, which is
 fenced on `range_id` like every other state change. Cost: one indexed read per owned shard per second.
+
+## ADR-027 — Exit 3 is amended to its scan form; Kafka is deferred, not cut
+
+**Context.** Phase 3 exit 3 read "killing the Kafka broker does not lose tasks, the outbox scan recovers them". With owner-local matching (ADR-024)
+Kafka would mostly carry a task from an owner to itself, and the plan (`2026-12-30-phase-3.md`, question 5) already named the scan, not the broker, as the part
+that makes delivery safe. The scan is built (ADR-026); Kafka needs two dependencies (`kafka-clients`, the Testcontainers Kafka module), each of which needs its own ADR.
+
+**Decision.** Exit 3 now reads: *a lost delivery path loses no tasks; the outbox scan recovers them.* It is met by `TransferScannerTest` (a task whose push was lost
+is found again; a queued or being-started task is not duplicated) and `FailoverCompletesWorkflowsTest` (tasks and timers held only in a killed server's memory are
+rebuilt by the new owner, killing each server in turn). Kafka is **deferred, not cut**: README and `08-interview-notes.md` keep it marked planned, `04-phases.md` keeps the bullet
+with a "deferred" note, and the broker-kill test returns with it. When it is built it needs ADRs for each new dependency and must publish only after commit, from the
+transfer processor, never inside a transaction (invariant 3).
+
+**Rejected.**
+- *Cutting Kafka from the project.* It stays on the roadmap and in the README stack line as planned; the resume claim "task transfer through Kafka" must not be made until it ships.
+- *Keeping exit 3 unchanged and leaving it unmet.* An exit criterion that cannot be met without a decision to build something should be amended by a decision, in the open.
+- *Building Kafka now to satisfy the original wording.* It adds two dependencies and a broker to every test run to demonstrate a delivery path that the scan already makes safe.
+
+**Consequence.** No §1 invariant changes. What the project can no longer claim until Kafka exists: that a broker outage was survived. What it can claim: the delivery path in
+memory is a cache of the outbox, and losing it, by a dropped push or a killed process, is recovered.

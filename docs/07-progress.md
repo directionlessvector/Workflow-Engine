@@ -71,16 +71,17 @@ Rules:
 - [x] Beyond the exits: worker killed mid-activity (`exit6`), server killed with a retry and a timer pending (`exit7`)
 
 ### Phase 3 — Sharding, leases, fencing
-- [ ] Frontend shard routing
-- [ ] Lease acquire (increments `range_id`) and renew (extends only) as separate statements, renew loop
-- [ ] Every write conditional on `range_id` (built in Phase 1, proven with two processes)
-- [ ] Renew loop every 10 s
-- [ ] **Exit: owner SIGSTOPped mid-write loses its session within 10 s, failover not blocked**
-- [ ] Stale-owner self-shutdown
-- [ ] Shard reload: timer wheel + transfer ack level
-- [ ] Kafka task transfer keyed by shard
-- [ ] **Exit: split-brain test, stale write rejected, logs captured**
-- [ ] **Exit: shard reload p99 measured**
+- [x] Frontend shard routing (`ShardRouterTest` FNV-1a vectors and distribution; `ForwardingTest`; `TwoServerTest`)
+- [x] Lease acquire (increments `range_id`) and renew (extends only) as separate statements, renew loop (`ShardLeaseTest`, `LeaseRenewerTest`, `RenewNotBlockedByWriteTest`; ADR-023)
+- [x] Every write conditional on `range_id`, proven with two processes (`SplitBrainTest`: the write is rejected by the database fence, nothing appended)
+- [x] Renew loop every 10 s (`ShardManagerTest` pins ttl/3 = 10 s at the default 30 s TTL; `RenewUnderLoadTest`: 117 renewals in 30 s under load, none rejected, slowest 35 ms)
+- [x] **Exit: owner SIGSTOPped mid-write loses its session within the idle-in-transaction timeout, failover not blocked** (`FrozenOwnerTest`: session ended within 3 s + 1 s at the test's 3 s setting, B owns the shard by the TTL; `ConnectionSettingsTest` pins the default at 10 s)
+- [x] Stale-owner self-shutdown, as relinquishing the shard rather than exiting the process (`RelinquishTest`, `FrozenOwnerTest.aThawedOwnerWithRenewalOnRelinquishesTheShardAndLogsIt`; ADR-025)
+- [x] Shard reload: timer heap rebuilt from `timer_tasks` and matching from the outbox (`FailoverAcquisitionTest.reloadRestoresMatchingAndTimersExactly`); **no transfer ack level, the scan replaces it** (`TransferScannerTest`, ADR-026)
+- [ ] Kafka task transfer keyed by shard: **deferred, not cut** (ADR-027). Not built.
+- [x] **Exit: split-brain test, stale write rejected** (`SplitBrainTest`: `SHARD_LOST`, WARN with `own range_id=r, current range_id=r+1`, `owner_id` still B). The log line is asserted by the test; the excerpt is not yet captured in the README.
+- [x] **Exit: shard reload p99 measured** (`ShardReloadBenchmark`: p99 3.0, 3.7 and 3.5 ms over 200 reloads of 1,000 executions, target 500 ms; local container, see the checkpoint C entry)
+- [x] **Exit 3 as amended by ADR-027: a lost delivery path loses no tasks, the scan recovers them** (`TransferScannerTest.aTaskWhosePushWasLostIsFoundAgainByTheScan`; tasks held only in a killed server's memory are rebuilt by `FailoverCompletesWorkflowsTest`, both victims). Exit 3 as originally worded (broker kill) is **not** met.
 
 ### Phase 4 — Chaos and deterministic simulation
 - [ ] `dwe-sim` harness with seeded clock/scheduler/RNG
