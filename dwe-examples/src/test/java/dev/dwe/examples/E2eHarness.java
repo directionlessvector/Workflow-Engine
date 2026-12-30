@@ -88,11 +88,16 @@ final class E2eHarness implements AutoCloseable {
             serverCommands.add(overridden(command));
             serverProcesses.add(null);
         }
-        for (int i = 0; i < startNow; i++) {
-            launchServer(i);
-        }
-        for (int i = 0; i < startNow; i++) {
-            awaitHealthy(i);
+        try {
+            for (int i = 0; i < startNow; i++) {
+                launchServer(i);
+            }
+            for (int i = 0; i < startNow; i++) {
+                awaitHealthy(i);
+            }
+        } catch (Exception | Error failed) {
+            close(); // the caller never got a harness: do not leave the servers that did start running
+            throw failed;
         }
         client = new DweClient(serverUris.get(0), Duration.ofSeconds(30));
     }
@@ -295,7 +300,7 @@ final class E2eHarness implements AutoCloseable {
             Thread.sleep(250);
         }
         server.destroyForcibly(); // the caller never got a harness to close
-        throw new AssertionError("the server did not become healthy (last: " + last + "); see " + logDir.toAbsolutePath());
+        throw new AssertionError("the server at " + serverUri + " did not become healthy (last: " + last + "); see " + logDir.toAbsolutePath());
     }
 
     private static String java() {
@@ -309,9 +314,22 @@ final class E2eHarness implements AutoCloseable {
         }
     }
 
+    /**
+     * A port nothing listens on. {@code ServerSocket(0)} alone is not enough on macOS: it binds the wildcard address,
+     * which succeeds even when another process (an IDE helper, say) already listens on 127.0.0.1 at that port, and
+     * then connections to 127.0.0.1 go to that process instead of ours. So a candidate is also probed with a connect.
+     */
     private static int freePort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
+        while (true) {
+            int port;
+            try (ServerSocket s = new ServerSocket(0)) {
+                port = s.getLocalPort();
+            }
+            try (java.net.Socket probe = new java.net.Socket()) {
+                probe.connect(new java.net.InetSocketAddress("127.0.0.1", port), 200);
+            } catch (IOException nobodyListens) {
+                return port;
+            }
         }
     }
 
