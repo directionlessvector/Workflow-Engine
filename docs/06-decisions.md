@@ -415,6 +415,13 @@ polls it would lose the task: the row is gone or never re-read, and the run wait
 
 ---
 
+**Amended by ADR-018 (Phase 2).** For activities the row is no longer deleted by an
+`ActivityTaskStarted` append: the poll records the start in `activity_state` and deletes the row in that
+same fenced transaction, and `ActivityTaskStarted` is appended with the final outcome. A worker that
+dies after the poll is now recovered by the start-to-close timer, which closes the gap this ADR left.
+
+---
+
 ## ADR-017 — SDK/server transport: HTTP/JSON long poll on the JDK HttpClient
 
 **Status.** Accepted (Phase 1).
@@ -522,4 +529,48 @@ re-blocks, counted and logged at WARN (`WorkflowReplayer.abandonedThreads()`), a
 
 **Consequence.** A workflow that loops forever without ever blocking cannot be stopped; a per-task
 deadline in the worker is future work. One thread leaks per swallowing workflow per replay.
+
+---
+
+## ADR-020 — Workflow-task failure, timeouts and the timer processor
+
+**Decision.**
+1. **A workflow task that fails or times out is retried forever and never fails the run** (invariant
+   6). A failure comes from the worker (`/workflow-tasks/fail`: workflow code threw, unknown type,
+   non-determinism) or from the server (an invalid command batch, or the WORKFLOW_TASK_TIMEOUT timer, 10 s,
+   for a worker that went silent). Both go through one path: the retry delay is
+   `initial * 2^(n-1)` (1 s, capped at 60 s, unlimited attempts), armed as a WORKFLOW_TASK_RETRY timer
+   (kind 7).
+2. **Only the first consecutive failure is appended** (`WorkflowTaskFailed`/`WorkflowTaskTimedOut`);
+   `workflow_executions.wt_failures` counts the rest and sets the backoff. A retry re-delivers the
+   same task: no new `WorkflowTaskScheduled` or `Started`, and the eventual `WorkflowTaskCompleted`
+   carries the original scheduled id. The replayer pairs a task's start with its completion by that id,
+   so `now()` for the round is the first attempt's `WorkflowTaskStarted` time. A failing run's
+   history stops growing; the run stays `RUNNING`.
+3. **Invalid commands fail the task** instead of leaving it started (HTTP 400 is still returned,
+   nothing from the batch is appended).
+4. **Timers are rows first.** `timer_tasks` is the authority; a handler deletes the row in the same
+   fenced transaction as its effect, and a firing whose row is gone (`TimerGoneException`) does
+   nothing. The in-memory `TimerProcessor` is a min-heap with one dispatcher thread, rebuilt from the
+   table at startup (`ShardManager.start`). A timer fires at or after its time, never before; a
+   handler that throws is retried after 1 s.
+
+**Rejected.**
+- *Append every failed attempt.* Unbounded history for a run with a bug in it, replayed on every
+  later task; contradicts "stops growing".
+- *A periodic scanner instead of per-timer rows in memory.* Latency tied to the scan period, and the
+  scan would race the handlers. (The processor does reload the table, but only at startup.)
+- *A hashed timing wheel.* The docs said wheel; at one shard and thousands of timers a heap has the
+  same behaviour with less code. Revisit with a measurement in Phase 5, not before.
+- *Retry the workflow task in the worker.* Dies with the worker, which is the case being recovered.
+
+**Consequence.**
+- One workflow task is pending per run. If an activity completes or a timer fires while a task is
+  failing, the server schedules a second task; coalescing is not built. The sample workflows are
+  sequential, so no test reaches this.
+- A worker stuck in an infinite loop that never blocks holds its task until the timeout fires, then
+  the task is retried by another worker with the same result. Detecting it needs a per-task deadline
+  in the worker (not built).
+- The task timeout (10 s) is not extended while the worker is still replaying; a very long replay
+  would time out. Heartbeats for workflow tasks are future work.
 

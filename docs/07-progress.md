@@ -110,6 +110,55 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 2, checkpoint B: server (activity state machine, timers, task failure)
+
+Also this session: replay compares payload numbers by value (`5d54641`). A long, float or BigDecimal
+is a `LongNode`/`FloatNode`/`DecimalNode` when the code produces it and an `IntNode`/`DoubleNode` after
+history went through Postgres `jsonb`, and `JsonNode.equals` made a correct workflow non-deterministic
+after a restart. Red first through a real `jsonb` round trip, then `JsonValues.equalByValue` (activity
+input, marker details, completion result). CI had passed on `9b448ff`; the earlier "never ran" notes
+were wrong and are corrected.
+
+Built (ADR-018, ADR-020):
+- **V2 migration:** `activity_state.state`, `activity_state.worker_id`, `workflow_executions.wt_failures`.
+  `docs/02-data-model.md` and `SchemaMigrationTest` updated; timer kind 7 added (no DDL).
+- **Store:** `HistoryStore.change` (fenced writes with no history append), `StateExtras` (activity rows,
+  timers, outbox rows to drop, failure count) shared by `append` and `change`, `loadActivity`,
+  `loadTimers`, `readEvent`. Activity transitions are `UPDATE ... WHERE state = ? AND attempt = ?`, 0 rows
+  rolls back (`ActivityConflictException`).
+- **`ActivityService`:** poll marks STARTED and deletes the outbox row (no `Started` event); retries are
+  BACKOFF plus a timer with no event; `Started(attempt)` is appended with the final outcome; late reports
+  from an earlier attempt are `STALE_TASK`; schedule-to-start is terminal; start-to-close recovers a dead
+  worker. `/activity-tasks/fail` added.
+- **`WorkflowService`:** first-failure-only `WorkflowTaskFailed`, `wt_failures`, retry timers (1 s, 2 s,
+  4 s ... capped at 60 s), workflow-task timeout, invalid command batches fail the task,
+  `/workflow-tasks/fail` added. `TimerService` routes timers by kind; user timers append `TimerFired`.
+- **`CommandApplier`:** `StartTimer`, `RecordMarker`; `startToClose` required; default retry policy recorded.
+- **`TimerProcessor`:** heap plus dispatcher thread, reloaded at startup.
+- **SDK:** the worker reports workflow and activity failures; `Activity.idempotencyKey()/attempt()`;
+  uncaught `ActivityFailure`/`ApplicationFailure` become `FailWorkflowExecution` and `matches()` handles
+  it; any other exception fails the task.
+
+Verified:
+- `./gradlew clean test`: 308 tests, 0 failures (common 87, server 143, sdk 74, examples 4).
+- Two-connection race (completion vs retry for one attempt): exactly one winner, the loser leaves no
+  timer or event. Mutations killed: CAS condition removed, zero-row check ignored (both red); attempt
+  folded into the key; never retry; record every workflow-task failure; constant task backoff; timer
+  processor early/no retry delay/no reset/unordered.
+- One mutant survived and is equivalent: ignoring `attempt` in the service's pre-check
+  (`requireAttempt`) changes nothing because the row's own compare-and-set still refuses the late report.
+
+Not done / known:
+- Checkpoint C (end-to-end with real processes) is not started: exits 1 to 5 are proven at the
+  service level with a manual clock, not yet with killed processes.
+- Heartbeats, activity cancel, coalescing of workflow tasks, a per-task deadline for workflow code
+  that never blocks (see ADR-020 consequences).
+- Written test-and-code together, not red first: `RetryBackoff` and `TimerProcessor` (killed by mutation
+  afterwards, as above).
+
+Next:
+- Review checkpoint B. Then checkpoint C: the six end-to-end tests.
+
 ## 2026-12-29 — Phase 2, checkpoint A: SDK (replay rounds, non-determinism, wire shape)
 
 Plan: `docs/superpowers/plans/2026-12-29-phase-2.md` (approved with changes; ADR-018, ADR-019).

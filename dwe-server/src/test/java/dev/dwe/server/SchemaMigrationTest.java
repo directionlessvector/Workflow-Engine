@@ -102,7 +102,8 @@ class SchemaMigrationTest {
                     col("start_request_id", TEXT, true),
                     col("sticky_worker_id", TEXT, true),
                     col("sticky_expires_at", TSTZ, true),
-                    col("search_run_started", TSTZ, false, "now()")),
+                    col("search_run_started", TSTZ, false, "now()"),
+                    col("wt_failures", INT, false, "0")),
             "history_events", List.of(
                     col("shard_id", INT, false),
                     col("workflow_id", TEXT, false),
@@ -138,7 +139,9 @@ class SchemaMigrationTest {
                     col("idempotency_key", TEXT, false),
                     col("started_at", TSTZ, true),
                     col("heartbeat_at", TSTZ, true),
-                    col("heartbeat_details", JSONB, true))));
+                    col("heartbeat_details", JSONB, true),
+                    col("state", SMALLINT, false, "0"),
+                    col("worker_id", TEXT, true))));
 
     private static final Map<String, List<String>> PRIMARY_KEYS = Map.of(
             "shards", List.of("shard_id"),

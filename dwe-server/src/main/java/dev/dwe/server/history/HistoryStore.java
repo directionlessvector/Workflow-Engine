@@ -126,9 +126,11 @@ public final class HistoryStore {
             c.setAutoCommit(false);
             try {
                 fence(c, shard);
+                StateExtras extras = request.extras();
                 try (PreparedStatement ps = c.prepareStatement("UPDATE workflow_executions SET next_event_id = ?,"
-                        + " last_event_time = ?, state = COALESCE(?, state) WHERE shard_id = ? AND workflow_id = ?"
-                        + " AND run_id = ? AND next_event_id = ?")) {
+                        + " last_event_time = ?, state = COALESCE(?, state), wt_failures = COALESCE(?, wt_failures)"
+                        + " WHERE shard_id = ? AND workflow_id = ? AND run_id = ? AND next_event_id = ?"
+                        + " AND (?::int IS NULL OR wt_failures = ?::int)")) {
                     ps.setLong(1, nextEventId);
                     ps.setTimestamp(2, Timestamp.from(lastTime));
                     if (request.newState() == null) {
@@ -136,10 +138,13 @@ public final class HistoryStore {
                     } else {
                         ps.setShort(3, request.newState().shortValue());
                     }
-                    ps.setInt(4, shard.shardId());
-                    ps.setString(5, request.workflowId());
-                    ps.setObject(6, request.runId());
-                    ps.setLong(7, request.expectedNextEventId());
+                    setNullableInt(ps, 4, extras.newWtFailures());
+                    ps.setInt(5, shard.shardId());
+                    ps.setString(6, request.workflowId());
+                    ps.setObject(7, request.runId());
+                    ps.setLong(8, request.expectedNextEventId());
+                    setNullableInt(ps, 9, extras.expectedWtFailures());
+                    setNullableInt(ps, 10, extras.expectedWtFailures());
                     if (ps.executeUpdate() == 0) {
                         throw new HistoryConflictException(
                                 request.workflowId(), request.runId(), request.expectedNextEventId());
@@ -160,8 +165,9 @@ public final class HistoryStore {
                         ps.executeUpdate();
                     }
                 }
+                List<TimerTask> timers = applyExtras(c, shard, request.workflowId(), request.runId(), extras);
                 c.commit();
-                return new AppendResult(nextEventId, created);
+                return new AppendResult(nextEventId, created, timers);
             } catch (SQLException | RuntimeException | JsonProcessingException e) {
                 c.rollback();
                 if (e instanceof RuntimeException re) {
@@ -177,9 +183,233 @@ public final class HistoryStore {
         }
     }
 
+    /**
+     * A fenced write that appends no history (ADR-018): same order of locks as {@link #append}. If
+     * {@code expectedNextEventId} is set the execution row is compared and set first; the activity
+     * and timer rows named in the extras are compared and set after it.
+     *
+     * @throws FencedException this owner no longer holds the shard
+     * @throws HistoryConflictException the execution row moved
+     * @throws ActivityConflictException an activity row was not at the expected (state, attempt)
+     * @throws TimerGoneException a timer to consume was already consumed
+     */
+    public ChangeResult change(ShardContext shard, StateChange change) {
+        shard.writeLock().lock();
+        try {
+            return changeLocked(shard, change);
+        } finally {
+            shard.writeLock().unlock();
+        }
+    }
+
+    private ChangeResult changeLocked(ShardContext shard, StateChange change) {
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                fence(c, shard);
+                StateExtras extras = change.extras();
+                if (change.expectedNextEventId() != null) {
+                    try (PreparedStatement ps = c.prepareStatement("UPDATE workflow_executions SET"
+                            + " wt_failures = COALESCE(?, wt_failures) WHERE shard_id = ? AND workflow_id = ?"
+                            + " AND run_id = ? AND next_event_id = ? AND (?::int IS NULL OR wt_failures = ?::int)")) {
+                        setNullableInt(ps, 1, extras.newWtFailures());
+                        ps.setInt(2, shard.shardId());
+                        ps.setString(3, change.workflowId());
+                        ps.setObject(4, change.runId());
+                        ps.setLong(5, change.expectedNextEventId());
+                        setNullableInt(ps, 6, extras.expectedWtFailures());
+                        setNullableInt(ps, 7, extras.expectedWtFailures());
+                        if (ps.executeUpdate() == 0) {
+                            throw new HistoryConflictException(change.workflowId(), change.runId(), change.expectedNextEventId());
+                        }
+                    }
+                }
+                List<TransferTask> created = new java.util.ArrayList<>();
+                for (NewTransferTask t : change.newTasks()) {
+                    created.add(insertTransferTask(c, shard, change.workflowId(), change.runId(), t));
+                }
+                for (long consumed : change.consumedTaskIds()) {
+                    try (PreparedStatement ps = c.prepareStatement(
+                            "DELETE FROM transfer_tasks WHERE shard_id = ? AND task_id = ?")) {
+                        ps.setInt(1, shard.shardId());
+                        ps.setLong(2, consumed);
+                        ps.executeUpdate();
+                    }
+                }
+                List<TimerTask> timers = applyExtras(c, shard, change.workflowId(), change.runId(), extras);
+                c.commit();
+                return new ChangeResult(created, timers);
+            } catch (SQLException | RuntimeException e) {
+                c.rollback();
+                if (e instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw (SQLException) e;
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("state change failed", e);
+        }
+    }
+
+    /**
+     * Activity rows, then timers. The order matters for deadlock-freedom: the execution row (if
+     * touched) was locked before this, the activity row comes before any timer row, in every writer.
+     */
+    private static List<TimerTask> applyExtras(
+            Connection c, ShardContext shard, String workflowId, UUID runId, StateExtras extras) throws SQLException {
+        for (NewActivity a : extras.newActivities()) {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO activity_state (shard_id, workflow_id, run_id,"
+                    + " scheduled_event_id, attempt, idempotency_key, state) VALUES (?, ?, ?, ?, 1, ?, 0)")) {
+                ps.setInt(1, shard.shardId());
+                ps.setString(2, workflowId);
+                ps.setObject(3, runId);
+                ps.setLong(4, a.scheduledEventId());
+                ps.setString(5, dev.dwe.common.IdempotencyKey.of(runId, a.scheduledEventId()));
+                ps.executeUpdate();
+            }
+        }
+        for (ActivityTransition t : extras.transitions()) {
+            try (PreparedStatement ps = c.prepareStatement("UPDATE activity_state SET state = ?, attempt = ?,"
+                    + " started_at = COALESCE(?, started_at), worker_id = COALESCE(?, worker_id)"
+                    + " WHERE shard_id = ? AND workflow_id = ? AND run_id = ? AND scheduled_event_id = ?"
+                    + " AND state = ? AND attempt = ?")) {
+                ps.setInt(1, t.toState());
+                ps.setInt(2, t.toAttempt());
+                ps.setTimestamp(3, t.startedAt() == null ? null : Timestamp.from(t.startedAt()));
+                ps.setString(4, t.workerId());
+                ps.setInt(5, shard.shardId());
+                ps.setString(6, workflowId);
+                ps.setObject(7, runId);
+                ps.setLong(8, t.scheduledEventId());
+                ps.setInt(9, t.fromState());
+                ps.setInt(10, t.fromAttempt());
+                if (ps.executeUpdate() == 0) {
+                    throw new ActivityConflictException(t.scheduledEventId(), t.fromState(), t.fromAttempt());
+                }
+            }
+        }
+        List<TimerTask> created = new java.util.ArrayList<>();
+        for (NewTimer t : extras.newTimers()) {
+            try (PreparedStatement ps = c.prepareStatement("INSERT INTO timer_tasks (shard_id, task_id, fire_at,"
+                    + " workflow_id, run_id, kind, started_event_id, attempt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
+                long taskId = shard.taskIds().next();
+                ps.setInt(1, shard.shardId());
+                ps.setLong(2, taskId);
+                ps.setTimestamp(3, Timestamp.from(t.fireAt()));
+                ps.setString(4, workflowId);
+                ps.setObject(5, runId);
+                ps.setShort(6, (short) t.kind());
+                ps.setLong(7, t.startedEventId());
+                ps.setInt(8, t.attempt());
+                ps.executeUpdate();
+                created.add(new TimerTask(shard.shardId(), taskId, t.fireAt(), workflowId, runId, t.kind(), t.startedEventId(), t.attempt()));
+            }
+        }
+        for (TimerSelector s : extras.cancelTimers()) {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM timer_tasks WHERE shard_id = ? AND workflow_id = ?"
+                    + " AND run_id = ? AND kind = ? AND started_event_id = ?")) {
+                ps.setInt(1, shard.shardId());
+                ps.setString(2, workflowId);
+                ps.setObject(3, runId);
+                ps.setShort(4, (short) s.kind());
+                ps.setLong(5, s.startedEventId());
+                ps.executeUpdate();
+            }
+        }
+        for (long scheduledEventId : extras.cancelActivityTransfers()) {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM transfer_tasks WHERE shard_id = ? AND workflow_id = ?"
+                    + " AND run_id = ? AND kind = 1 AND scheduled_event_id = ?")) {
+                ps.setInt(1, shard.shardId());
+                ps.setString(2, workflowId);
+                ps.setObject(3, runId);
+                ps.setLong(4, scheduledEventId);
+                ps.executeUpdate();
+            }
+        }
+        for (long id : extras.consumedTimerIds()) {
+            try (PreparedStatement ps = c.prepareStatement("DELETE FROM timer_tasks WHERE shard_id = ? AND task_id = ?")) {
+                ps.setInt(1, shard.shardId());
+                ps.setLong(2, id);
+                if (ps.executeUpdate() == 0) {
+                    throw new TimerGoneException(id);
+                }
+            }
+        }
+        return created;
+    }
+
+    private static void setNullableInt(PreparedStatement ps, int index, Integer value) throws SQLException {
+        if (value == null) {
+            ps.setNull(index, java.sql.Types.INTEGER);
+        } else {
+            ps.setInt(index, value);
+        }
+    }
+
+    public Optional<ActivityRow> loadActivity(int shardId, String workflowId, UUID runId, long scheduledEventId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT attempt, state, idempotency_key, started_at, worker_id"
+                        + " FROM activity_state WHERE shard_id = ? AND workflow_id = ? AND run_id = ? AND scheduled_event_id = ?")) {
+            ps.setInt(1, shardId);
+            ps.setString(2, workflowId);
+            ps.setObject(3, runId);
+            ps.setLong(4, scheduledEventId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    return Optional.empty();
+                }
+                Timestamp started = rs.getTimestamp(4);
+                return Optional.of(new ActivityRow(scheduledEventId, rs.getInt(1), rs.getInt(2), rs.getString(3),
+                        started == null ? null : started.toInstant(), rs.getString(5)));
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("load activity failed", e);
+        }
+    }
+
+    /** Every timer row of the shard, earliest first. The processor is rebuilt from these at startup. */
+    public List<TimerTask> loadTimers(int shardId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT task_id, fire_at, workflow_id, run_id, kind,"
+                        + " started_event_id, attempt FROM timer_tasks WHERE shard_id = ? ORDER BY fire_at, task_id")) {
+            ps.setInt(1, shardId);
+            List<TimerTask> timers = new java.util.ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    timers.add(new TimerTask(shardId, rs.getLong(1), rs.getTimestamp(2).toInstant(), rs.getString(3),
+                            rs.getObject(4, UUID.class), rs.getInt(5), rs.getLong(6), rs.getInt(7)));
+                }
+            }
+            return timers;
+        } catch (SQLException e) {
+            throw new DatabaseException("load timers failed", e);
+        }
+    }
+
+    /** One event by id, for handlers that need what a starting event said (a timer's id). */
+    public Optional<Event> readEvent(int shardId, String workflowId, UUID runId, long eventId) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT payload::text FROM history_events"
+                        + " WHERE shard_id = ? AND workflow_id = ? AND run_id = ? AND event_id = ?")) {
+            ps.setInt(1, shardId);
+            ps.setString(2, workflowId);
+            ps.setObject(3, runId);
+            ps.setLong(4, eventId);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next()
+                        ? Optional.of(DweJson.mapper().readValue(rs.getString(1), Event.class))
+                        : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("read event failed", e);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("stored event is not readable", e);
+        }
+    }
+
     public Optional<ExecutionState> loadExecution(int shardId, String workflowId, UUID runId) {
         try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT workflow_type, task_queue, state, next_event_id"
+                PreparedStatement ps = c.prepareStatement("SELECT workflow_type, task_queue, state, next_event_id, wt_failures"
                         + " FROM workflow_executions WHERE shard_id = ? AND workflow_id = ? AND run_id = ?")) {
             ps.setInt(1, shardId);
             ps.setString(2, workflowId);
@@ -187,7 +417,7 @@ public final class HistoryStore {
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next()
                         ? Optional.of(new ExecutionState(shardId, workflowId, runId, rs.getString(1), rs.getString(2),
-                                rs.getInt(3), rs.getLong(4)))
+                                rs.getInt(3), rs.getLong(4), rs.getInt(5)))
                         : Optional.empty();
             }
         } catch (SQLException e) {

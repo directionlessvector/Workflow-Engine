@@ -98,6 +98,11 @@ public final class H {
         return this;
     }
 
+    public H workflowFailed(dev.dwe.common.Failure failure) {
+        events.add(new Event.WorkflowExecutionFailed(nextId(), t, failure));
+        return this;
+    }
+
     public H workflowCompleted(JsonNode result) {
         events.add(new Event.WorkflowExecutionCompleted(nextId(), t, result));
         return this;

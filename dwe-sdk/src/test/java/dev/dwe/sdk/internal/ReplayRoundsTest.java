@@ -79,6 +79,25 @@ class ReplayRoundsTest {
         }
     }
 
+    public interface Uncaught {
+        @WorkflowMethod
+        String run(String in);
+    }
+
+    public static class UncaughtActivityFailureImpl implements Uncaught {
+        @Override
+        public String run(String in) {
+            return Workflow.newActivityStub(Steps.class, ActivityOptions.defaults()).first(in);
+        }
+    }
+
+    public static class ApplicationFailureImpl implements Uncaught {
+        @Override
+        public String run(String in) {
+            throw new dev.dwe.sdk.ApplicationFailure("OutOfStock", "no widgets left");
+        }
+    }
+
     private static final Instant T1 = Instant.parse("2026-02-01T10:00:00Z");
     private static final Instant T2 = Instant.parse("2026-02-01T10:00:07Z");
 
@@ -168,5 +187,67 @@ class ReplayRoundsTest {
         var commands = WorkflowReplayer.replay(def, h.build());
 
         assertEquals(List.of(new Command.CompleteWorkflowExecution(H.json("CardDeclined:insufficient funds"))), commands);
+    }
+
+    private List<dev.dwe.common.event.Event> afterFailedActivity(Failure failure) {
+        H h = new H().started("run", "q", H.json("x")).workflowTaskScheduled().workflowTaskStarted().workflowTaskCompleted();
+        long first = h.activityScheduled("first", H.json("x"));
+        h.activityStarted(first).activityFailed(first, failure).workflowTaskScheduled().workflowTaskStarted();
+        return h.build();
+    }
+
+    @Test
+    void anActivityFailureTheWorkflowDoesNotCatchFailsTheWorkflowWithTheOriginalCause() {
+        var def = WorkflowDefinition.of(Uncaught.class, UncaughtActivityFailureImpl::new);
+        var cause = new Failure("CardDeclined", "insufficient funds", "at Payments.charge");
+
+        var commands = WorkflowReplayer.replay(def, afterFailedActivity(cause));
+
+        assertEquals(List.of(new Command.FailWorkflowExecution(cause)), commands);
+    }
+
+    @Test
+    void anExplicitApplicationFailureFailsTheWorkflowButAnyOtherExceptionFailsTheTask() {
+        var def = WorkflowDefinition.of(Uncaught.class, ApplicationFailureImpl::new);
+        var history = new H().started("run", "q", H.json("x")).workflowTaskScheduled().workflowTaskStarted().build();
+
+        var commands = WorkflowReplayer.replay(def, history);
+
+        assertEquals(1, commands.size());
+        var fail = (Command.FailWorkflowExecution) commands.get(0);
+        assertEquals("OutOfStock", fail.failure().type());
+        assertEquals("no widgets left", fail.failure().message());
+    }
+
+    @Test
+    void aRecordedWorkflowFailureIsMatchedNotReportedAsNonDeterminism() {
+        var def = WorkflowDefinition.of(Uncaught.class, UncaughtActivityFailureImpl::new);
+        var cause = new Failure("CardDeclined", "insufficient funds", "");
+        H h = new H().started("run", "q", H.json("x")).workflowTaskScheduled().workflowTaskStarted().workflowTaskCompleted();
+        long first = h.activityScheduled("first", H.json("x"));
+        h.activityStarted(first).activityFailed(first, cause).workflowTaskScheduled().workflowTaskStarted().workflowTaskCompleted();
+        h.workflowFailed(cause).workflowTaskScheduled().workflowTaskStarted();
+
+        // The failure command matched what history recorded; what is wrong with this history is that a
+        // task follows a closed run, and that is what the error must say.
+        var e = org.junit.jupiter.api.Assertions.assertThrows(NonDeterminismException.class,
+                () -> WorkflowReplayer.replay(def, h.build()));
+
+        assertTrue(e.getMessage().contains("already finished"), e.getMessage());
+    }
+
+    @Test
+    void aRecordedWorkflowFailureWithADifferentCauseIsNonDeterminism() {
+        var def = WorkflowDefinition.of(Uncaught.class, UncaughtActivityFailureImpl::new);
+        H h = new H().started("run", "q", H.json("x")).workflowTaskScheduled().workflowTaskStarted().workflowTaskCompleted();
+        long first = h.activityScheduled("first", H.json("x"));
+        h.activityStarted(first).activityFailed(first, new Failure("CardDeclined", "insufficient funds", ""))
+                .workflowTaskScheduled().workflowTaskStarted().workflowTaskCompleted();
+        h.workflowFailed(new Failure("SomethingElse", "different", "")).workflowTaskScheduled().workflowTaskStarted();
+
+        var e = org.junit.jupiter.api.Assertions.assertThrows(NonDeterminismException.class,
+                () -> WorkflowReplayer.replay(def, h.build()));
+
+        assertTrue(!e.getMessage().contains("already finished"), e.getMessage());
     }
 }

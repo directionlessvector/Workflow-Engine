@@ -6,6 +6,8 @@ import dev.dwe.common.api.PollActivityTaskResponse;
 import dev.dwe.common.api.PollTaskRequest;
 import dev.dwe.common.api.PollWorkflowTaskResponse;
 import dev.dwe.common.api.RespondActivityTaskCompletedRequest;
+import dev.dwe.common.api.RespondActivityTaskFailedRequest;
+import dev.dwe.common.api.RespondWorkflowTaskFailedRequest;
 import dev.dwe.common.api.RespondWorkflowTaskCompletedRequest;
 import dev.dwe.common.api.StartWorkflowRequest;
 import dev.dwe.common.api.StartWorkflowResponse;
@@ -52,6 +54,14 @@ public final class DweClient {
 
     public void completeWorkflowTask(RespondWorkflowTaskCompletedRequest request) {
         send(post("/api/workflow-tasks/complete", request), Void.class);
+    }
+
+    public void failWorkflowTask(RespondWorkflowTaskFailedRequest request) {
+        send(post("/api/workflow-tasks/fail", request), Void.class);
+    }
+
+    public void failActivityTask(RespondActivityTaskFailedRequest request) {
+        send(post("/api/activity-tasks/fail", request), Void.class);
     }
 
     public Optional<PollActivityTaskResponse> pollActivityTask(PollTaskRequest request) {

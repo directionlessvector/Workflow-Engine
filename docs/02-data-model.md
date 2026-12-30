@@ -44,6 +44,7 @@ CREATE TABLE workflow_executions (
     sticky_worker_id    TEXT,
     sticky_expires_at   TIMESTAMPTZ,
     search_run_started  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    wt_failures         INT         NOT NULL DEFAULT 0,   -- V2: consecutive failures of the pending workflow task
     PRIMARY KEY (shard_id, workflow_id, run_id)
 );
 
@@ -132,7 +133,12 @@ CREATE INDEX ix_timer_fire ON timer_tasks (shard_id, fire_at);
 
 Timer kinds: `0 USER_TIMER`, `1 ACTIVITY_SCHEDULE_TO_START`,
 `2 ACTIVITY_START_TO_CLOSE`, `3 ACTIVITY_RETRY`, `4 WORKFLOW_TASK_TIMEOUT`,
-`5 STICKY_TIMEOUT`, `6 WORKFLOW_RUN_TIMEOUT`.
+`5 STICKY_TIMEOUT`, `6 WORKFLOW_RUN_TIMEOUT`, `7 WORKFLOW_TASK_RETRY` (V2; the column is a plain
+SMALLINT, so this needed no DDL). `started_event_id` is the activity's `ActivityTaskScheduled` id for
+kinds 1 to 3, the `TimerStarted` id for kind 0, and the task's `WorkflowTaskScheduled` id for 4 and 7.
+The in-memory processor is a min-heap with one dispatcher thread (not a timing wheel), seeded from this
+table at startup. A timer row is the authority: it is deleted in the transaction that handles it, and a
+firing whose row is already gone does nothing.
 
 `task_id` comes from the same range-prefixed scheme as `transfer_tasks`.
 
@@ -149,9 +155,16 @@ CREATE TABLE activity_state (
     started_at          TIMESTAMPTZ,
     heartbeat_at        TIMESTAMPTZ,
     heartbeat_details   JSONB,
+    state               SMALLINT NOT NULL DEFAULT 0,      -- V2: 0 SCHEDULED, 1 STARTED, 2 BACKOFF, 3 CLOSED
+    worker_id           TEXT,                             -- V2: worker holding the current attempt
     PRIMARY KEY (shard_id, workflow_id, run_id, scheduled_event_id)
 );
 ```
+
+**V2 (Phase 2, ADR-018).** `state` and `worker_id` are added to `activity_state`, and `wt_failures` to
+`workflow_executions`. Every change to an activity row is `UPDATE ... WHERE attempt = ? AND state = ?`
+in the same transaction as the writes it belongs with, fenced on `range_id`; zero rows rolls the
+transaction back. `ActivityTaskStarted(attempt)` is appended with the final outcome, not at poll.
 
 `idempotency_key = run_id || ':' || scheduled_event_id`.
 

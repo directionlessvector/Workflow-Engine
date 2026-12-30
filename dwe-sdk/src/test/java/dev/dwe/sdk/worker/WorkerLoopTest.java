@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import dev.dwe.common.api.PollActivityTaskResponse;
 import dev.dwe.common.api.PollWorkflowTaskResponse;
 import dev.dwe.common.api.RespondActivityTaskCompletedRequest;
+import dev.dwe.common.api.RespondActivityTaskFailedRequest;
+import dev.dwe.common.api.RespondWorkflowTaskFailedRequest;
 import dev.dwe.common.api.RespondWorkflowTaskCompletedRequest;
 import dev.dwe.common.api.TaskToken;
 import dev.dwe.common.command.Command;
@@ -81,6 +83,8 @@ class WorkerLoopTest {
 
     private static final String WF_POLL = "/api/workflow-tasks/poll";
     private static final String WF_DONE = "/api/workflow-tasks/complete";
+    private static final String WF_FAIL = "/api/workflow-tasks/fail";
+    private static final String ACT_FAIL = "/api/activity-tasks/fail";
     private static final String ACT_POLL = "/api/activity-tasks/poll";
     private static final String ACT_DONE = "/api/activity-tasks/complete";
     private static final TaskToken TOKEN = new TaskToken(0, "order-1", UUID.fromString("11111111-2222-3333-4444-555555555555"), 2, 1);
@@ -180,26 +184,104 @@ class WorkerLoopTest {
     }
 
     @Test
-    void anUnknownWorkflowTypeSendsNothingAndThePollerCarriesOn() throws Exception {
+    void anUnknownWorkflowTypeFailsTheTaskAndThePollerCarriesOn() throws Exception {
         server.script(WF_POLL, FakeServer.Reply.ok(workflowTask("noSuchWorkflow")), FakeServer.Reply.ok(workflowTask("placeOrder")));
         newWorker(FAST).registerWorkflow(OrderWorkflow.class, OrderWorkflowImpl::new).start();
 
-        await(() -> server.count(WF_DONE) == 1, "the known task");
+        await(() -> server.count(WF_DONE) == 1 && server.count(WF_FAIL) == 1, "the failure report and the known task");
 
-        assertEquals(1, server.count(WF_DONE), "only the known type was answered");
+        var failed = DweJson.mapper().readValue(server.bodies(WF_FAIL).get(0), RespondWorkflowTaskFailedRequest.class);
+        assertEquals(TOKEN, failed.taskToken());
+        assertTrue(failed.failure().message().contains("noSuchWorkflow"), failed.failure().message());
+    }
+
+    public interface Broken {
+        @WorkflowMethod
+        String run(Order order);
+    }
+
+    public static class BrokenImpl implements Broken {
+        @Override
+        public String run(Order order) {
+            throw new IllegalStateException("workflow bug");
+        }
     }
 
     @Test
-    void anActivityThatThrowsSendsNoResultAndTheWorkerKeepsPolling() throws Exception {
+    void aWorkflowThatThrowsFailsTheTaskWithItsCauseSoTheServerCanRetryIt() throws Exception {
+        server.script(WF_POLL, FakeServer.Reply.ok(workflowTask("run")));
+        newWorker(FAST).registerWorkflow(Broken.class, BrokenImpl::new).start();
+
+        await(() -> server.count(WF_FAIL) == 1, "the failure report");
+
+        var failed = DweJson.mapper().readValue(server.bodies(WF_FAIL).get(0), RespondWorkflowTaskFailedRequest.class);
+        assertEquals(TOKEN, failed.taskToken());
+        assertEquals("java.lang.IllegalStateException", failed.failure().type());
+        assertEquals("workflow bug", failed.failure().message());
+        assertEquals(0, server.count(WF_DONE), "a failed task sends no commands");
+    }
+
+    @Test
+    void aNonDeterministicReplayFailsTheTaskAndSendsNoCommands() throws Exception {
+        // History says the first task scheduled "reserve"; the code schedules "charge".
+        var h = new H().started("placeOrder", "orders", H.json(new Order("o-1"))).workflowTaskScheduled().workflowTaskStarted().workflowTaskCompleted();
+        h.activityScheduled("reserve", H.json(new Order("o-1")));
+        h.workflowTaskScheduled().workflowTaskStarted();
+        server.script(WF_POLL, FakeServer.Reply.ok(new PollWorkflowTaskResponse(TOKEN, "placeOrder", h.build())));
+        newWorker(FAST).registerWorkflow(OrderWorkflow.class, OrderWorkflowImpl::new).start();
+
+        await(() -> server.count(WF_FAIL) == 1, "the failure report");
+
+        var failed = DweJson.mapper().readValue(server.bodies(WF_FAIL).get(0), RespondWorkflowTaskFailedRequest.class);
+        assertTrue(failed.failure().type().endsWith("NonDeterminismException"), failed.failure().type());
+        assertEquals(0, server.count(WF_DONE), "nothing a diverging workflow says may reach history");
+    }
+
+    @Test
+    void anActivityThatThrowsReportsTheFailureAndTheWorkerKeepsPolling() throws Exception {
         Payments exploding = order -> {
             throw new IllegalStateException("card declined");
         };
         server.script(ACT_POLL, FakeServer.Reply.ok(new PollActivityTaskResponse(TOKEN, "charge", H.json(new Order("o-1")), "k", 1)));
         newWorker(FAST).registerActivities(exploding).start();
 
-        await(() -> server.count(ACT_POLL) >= 3, "polling to continue after the failure");
+        await(() -> server.count(ACT_FAIL) == 1 && server.count(ACT_POLL) >= 3, "the report and continued polling");
 
-        assertEquals(0, server.count(ACT_DONE), "Phase 1 sends nothing for a failed activity: retries are Phase 2");
+        var failed = DweJson.mapper().readValue(server.bodies(ACT_FAIL).get(0), RespondActivityTaskFailedRequest.class);
+        assertEquals(TOKEN, failed.taskToken());
+        assertEquals("java.lang.IllegalStateException", failed.failure().type());
+        assertEquals("card declined", failed.failure().message());
+        assertEquals(0, server.count(ACT_DONE));
+    }
+
+    @Test
+    void anUnknownActivityTypeIsReportedAsAFailure() throws Exception {
+        server.script(ACT_POLL, FakeServer.Reply.ok(new PollActivityTaskResponse(TOKEN, "noSuchActivity", H.json("x"), "k", 1)));
+        newWorker(FAST).registerActivities(new PaymentsImpl()).start();
+
+        await(() -> server.count(ACT_FAIL) == 1, "the failure report");
+
+        var failed = DweJson.mapper().readValue(server.bodies(ACT_FAIL).get(0), RespondActivityTaskFailedRequest.class);
+        assertTrue(failed.failure().message().contains("noSuchActivity"), failed.failure().message());
+    }
+
+    static final java.util.concurrent.atomic.AtomicReference<String> SEEN_KEY = new java.util.concurrent.atomic.AtomicReference<>();
+    static final java.util.concurrent.atomic.AtomicInteger SEEN_ATTEMPT = new java.util.concurrent.atomic.AtomicInteger();
+
+    @Test
+    void theIdempotencyKeyAndAttemptReachTheActivityCodeThroughTheActivityApi() throws Exception {
+        Payments spy = order -> {
+            SEEN_KEY.set(dev.dwe.sdk.Activity.idempotencyKey());
+            SEEN_ATTEMPT.set(dev.dwe.sdk.Activity.attempt());
+            return new Receipt("r");
+        };
+        server.script(ACT_POLL, FakeServer.Reply.ok(new PollActivityTaskResponse(TOKEN, "charge", H.json(new Order("o-1")), "run-1:5", 3)));
+        newWorker(FAST).registerActivities(spy).start();
+
+        await(() -> server.count(ACT_DONE) == 1, "the completion");
+
+        assertEquals("run-1:5", SEEN_KEY.get());
+        assertEquals(3, SEEN_ATTEMPT.get());
     }
 
     @Test

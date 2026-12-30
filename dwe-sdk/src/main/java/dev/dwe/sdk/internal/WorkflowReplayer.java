@@ -3,6 +3,8 @@ package dev.dwe.sdk.internal;
 import com.fasterxml.jackson.databind.JsonNode;
 import dev.dwe.common.command.Command;
 import dev.dwe.common.event.Event;
+import dev.dwe.sdk.ActivityFailure;
+import dev.dwe.sdk.ApplicationFailure;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -78,10 +80,16 @@ public final class WorkflowReplayer {
                 ctx.beginRound(round.time);
                 coroutine.resume();
                 if (coroutine.isDone()) {
-                    if (coroutine.failure() != null) {
-                        throw new WorkflowCodeException(coroutine.failure());
+                    Throwable failure = coroutine.failure();
+                    if (failure instanceof ActivityFailure af) {
+                        ctx.addCompletion(new Command.FailWorkflowExecution(af.failure()));
+                    } else if (failure instanceof ApplicationFailure app) {
+                        ctx.addCompletion(new Command.FailWorkflowExecution(app.toFailure()));
+                    } else if (failure != null) {
+                        throw new WorkflowCodeException(failure);
+                    } else {
+                        ctx.addCompletion(new Command.CompleteWorkflowExecution(result.get()));
                     }
-                    ctx.addCompletion(new Command.CompleteWorkflowExecution(result.get()));
                 }
                 List<Command> produced = List.copyOf(ctx.commands());
                 if (isLast) {
@@ -186,6 +194,9 @@ public final class WorkflowReplayer {
                     && JsonValues.equalByValue(m.details(), mr.details());
             case Command.CompleteWorkflowExecution done -> e instanceof Event.WorkflowExecutionCompleted wc
                     && JsonValues.equalByValue(done.result(), wc.result());
+            case Command.FailWorkflowExecution fail -> e instanceof Event.WorkflowExecutionFailed wf
+                    && java.util.Objects.equals(fail.failure().type(), wf.failure().type())
+                    && java.util.Objects.equals(fail.failure().message(), wf.failure().message());
             default -> false;
         };
     }
@@ -196,6 +207,7 @@ public final class WorkflowReplayer {
             case Command.StartTimer t -> "timer " + t.timerId() + " for " + t.fireAfter();
             case Command.RecordMarker m -> "marker '" + m.markerName() + "'";
             case Command.CompleteWorkflowExecution done -> "workflow completion";
+            case Command.FailWorkflowExecution f -> "workflow failure " + f.failure().type() + ": " + f.failure().message();
             default -> c.getClass().getSimpleName();
         };
     }
@@ -206,6 +218,7 @@ public final class WorkflowReplayer {
             case Event.TimerStarted t -> "timer " + t.timerId() + " for " + t.fireAfter();
             case Event.MarkerRecorded m -> "marker '" + m.markerName() + "'";
             case Event.WorkflowExecutionCompleted c -> "workflow completion";
+            case Event.WorkflowExecutionFailed f -> "workflow failure " + f.failure().type() + ": " + f.failure().message();
             default -> e.getClass().getSimpleName();
         };
     }

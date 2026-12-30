@@ -1,28 +1,41 @@
 package dev.dwe.server.service;
 
-import dev.dwe.common.IdempotencyKey;
+import dev.dwe.common.Failure;
+import dev.dwe.common.RetryPolicy;
 import dev.dwe.common.api.GetHistoryResponse;
 import dev.dwe.common.api.PollActivityTaskResponse;
 import dev.dwe.common.api.PollTaskRequest;
 import dev.dwe.common.api.PollWorkflowTaskResponse;
 import dev.dwe.common.api.RespondActivityTaskCompletedRequest;
+import dev.dwe.common.api.RespondActivityTaskFailedRequest;
 import dev.dwe.common.api.RespondWorkflowTaskCompletedRequest;
+import dev.dwe.common.api.RespondWorkflowTaskFailedRequest;
 import dev.dwe.common.api.StartWorkflowRequest;
 import dev.dwe.common.api.StartWorkflowResponse;
 import dev.dwe.common.api.TaskToken;
 import dev.dwe.common.event.Event;
+import dev.dwe.server.activity.RetryBackoff;
 import dev.dwe.server.history.AppendRequest;
 import dev.dwe.server.history.AppendResult;
+import dev.dwe.server.history.ChangeResult;
 import dev.dwe.server.history.CommandApplier;
 import dev.dwe.server.history.ExecutionState;
 import dev.dwe.server.history.HistoryConflictException;
 import dev.dwe.server.history.HistoryStore;
+import dev.dwe.server.history.InvalidCommandException;
+import dev.dwe.server.history.NewTimer;
 import dev.dwe.server.history.NewTransferTask;
 import dev.dwe.server.history.StartResult;
+import dev.dwe.server.history.StateChange;
+import dev.dwe.server.history.StateExtras;
+import dev.dwe.server.history.TimerGoneException;
+import dev.dwe.server.history.TimerSelector;
+import dev.dwe.server.history.TimerTask;
 import dev.dwe.server.history.TransferTask;
 import dev.dwe.server.matching.MatchingService;
 import dev.dwe.server.shard.ShardContext;
 import dev.dwe.server.shard.ShardManager;
+import dev.dwe.server.timer.TimerProcessor;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -35,8 +48,13 @@ import org.springframework.stereotype.Service;
 
 /**
  * The control loop of 01-architecture.md for one shard. Every history write goes through
- * {@link HistoryStore}; this class decides what to write, and pushes to matching only after the
- * write has committed.
+ * {@link HistoryStore}; this class decides what to write, and pushes to matching and the timer
+ * processor only after the write has committed. Activities live in {@link ActivityService}.
+ *
+ * <p>Workflow-task failure (invariant 6, ADR-018): a task that fails or times out is retried
+ * forever with exponential backoff and never fails the run. Only the first consecutive failure
+ * is appended to history; the count lives in {@code workflow_executions.wt_failures}, so a failing
+ * run's history stops growing. A retry re-delivers the same task: no new Scheduled or Started.
  */
 @Service
 public class WorkflowService {
@@ -46,20 +64,43 @@ public class WorkflowService {
     private final HistoryStore history;
     private final MatchingService matching;
     private final ShardManager shards;
+    private final TimerProcessor timers;
+    private final ActivityService activities;
     private final Clock clock;
     private final Duration pollTimeout;
+    private final Duration taskTimeout;
+    private final RetryPolicy taskRetry;
 
     public WorkflowService(
             HistoryStore history,
             MatchingService matching,
             ShardManager shards,
+            TimerProcessor timers,
+            ActivityService activities,
             Clock clock,
-            @Value("${dwe.matching.poll-timeout:30s}") Duration pollTimeout) {
+            @Value("${dwe.matching.poll-timeout:30s}") Duration pollTimeout,
+            @Value("${dwe.workflow-task.timeout:10s}") Duration taskTimeout,
+            @Value("${dwe.workflow-task.retry-initial:1s}") Duration retryInitial,
+            @Value("${dwe.workflow-task.retry-max:60s}") Duration retryMax) {
         this.history = history;
         this.matching = matching;
         this.shards = shards;
+        this.timers = timers;
+        this.activities = activities;
         this.clock = clock;
         this.pollTimeout = pollTimeout;
+        this.taskTimeout = taskTimeout;
+        this.taskRetry = new RetryPolicy(retryInitial, 2.0, retryMax, 0);
+    }
+
+    private void push(AppendResult r) {
+        r.tasks().forEach(matching::push);
+        r.timers().forEach(timers::schedule);
+    }
+
+    private void push(ChangeResult r) {
+        r.tasks().forEach(matching::push);
+        r.timers().forEach(timers::schedule);
     }
 
     public StartWorkflowResponse start(StartWorkflowRequest request) {
@@ -68,6 +109,8 @@ public class WorkflowService {
         result.tasks().forEach(matching::push);
         return new StartWorkflowResponse(result.runId(), result.started());
     }
+
+    // ----------------------------------------------------------------- workflow tasks
 
     /** Long-polls. Empty means the poll timed out with nothing to do. */
     public Optional<PollWorkflowTaskResponse> pollWorkflowTask(PollTaskRequest request) throws InterruptedException {
@@ -80,128 +123,224 @@ public class WorkflowService {
             }
             TransferTask task = polled.get();
             ShardContext shard = shards.shardFor(task.workflowId());
-            Optional<ExecutionState> state = history.loadExecution(task.shardId(), task.workflowId(), task.runId());
-            // Only the workflow task scheduled last is startable; anything else is a stale outbox row.
-            if (state.isEmpty() || state.get().state() != ExecutionState.RUNNING
-                    || state.get().nextEventId() != task.scheduledEventId() + 1) {
+            Optional<ExecutionState> loaded = history.loadExecution(task.shardId(), task.workflowId(), task.runId());
+            if (loaded.isEmpty() || loaded.get().state() != ExecutionState.RUNNING) {
+                continue;
+            }
+            ExecutionState state = loaded.get();
+            boolean retry = state.wtFailures() > 0;
+            // A first delivery is only startable if it is the task scheduled last; a retry re-delivers the
+            // one pending task, and while it is failing no other can have been scheduled.
+            if (!retry && state.nextEventId() != task.scheduledEventId() + 1) {
                 continue;
             }
             Instant now = clock.instant();
+            StateExtras extras = StateExtras.none().withNewTimers(new NewTimer(
+                    TimerTask.WORKFLOW_TASK_TIMEOUT, now.plus(taskTimeout), task.scheduledEventId(), state.wtFailures() + 1));
             try {
-                history.append(shard, new AppendRequest(task.workflowId(), task.runId(), state.get().nextEventId(),
-                        List.of(new Event.WorkflowTaskStarted(
-                                state.get().nextEventId(), now, task.scheduledEventId(), request.workerId())),
-                        List.of(), List.of(task.taskId()), null));
+                if (retry) {
+                    push(history.change(shard, new StateChange(task.workflowId(), task.runId(), state.nextEventId(),
+                            List.of(), List.of(task.taskId()), extras.withWtFailures(state.wtFailures(), state.wtFailures()))));
+                } else {
+                    push(history.append(shard, new AppendRequest(task.workflowId(), task.runId(), state.nextEventId(),
+                            List.of(new Event.WorkflowTaskStarted(
+                                    state.nextEventId(), now, task.scheduledEventId(), request.workerId())),
+                            List.of(), List.of(task.taskId()), null, extras)));
+                }
             } catch (HistoryConflictException moved) {
                 continue; // the history moved under this task: it is stale
             }
             List<Event> events = history.readHistory(task.shardId(), task.workflowId(), task.runId());
             return Optional.of(new PollWorkflowTaskResponse(
                     new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId(), 0),
-                    state.get().workflowType(), events));
+                    state.workflowType(), events));
         }
+    }
+
+    /** The task is in flight if it was started and nothing has answered it. */
+    private static boolean inFlight(ExecutionState state, List<Event> events, long scheduledEventId) {
+        Event last = events.get(events.size() - 1);
+        if (state.wtFailures() == 0) {
+            return last instanceof Event.WorkflowTaskStarted s && s.scheduledEventId() == scheduledEventId;
+        }
+        return (last instanceof Event.WorkflowTaskFailed f && f.scheduledEventId() == scheduledEventId)
+                || (last instanceof Event.WorkflowTaskTimedOut t && t.scheduledEventId() == scheduledEventId);
     }
 
     public void completeWorkflowTask(RespondWorkflowTaskCompletedRequest request) {
         TaskToken token = request.taskToken();
         ShardContext shard = shards.shardFor(token.workflowId());
-        ExecutionState state = history.loadExecution(token.shardId(), token.workflowId(), token.runId())
-                .orElseThrow(() -> new StaleTaskException("run " + token.runId() + " does not exist"));
-        List<Event> events = history.readHistory(token.shardId(), token.workflowId(), token.runId());
-        Event last = events.get(events.size() - 1);
-        if (!(last instanceof Event.WorkflowTaskStarted started) || started.scheduledEventId() != token.scheduledEventId()) {
-            throw new StaleTaskException("workflow task " + token.scheduledEventId() + " is not the task in flight");
-        }
+        ExecutionState state = loadInFlight(token);
         long next = state.nextEventId();
         Instant now = clock.instant();
-        CommandApplier.Applied applied = CommandApplier.apply(request.commands(), state, next + 1, now);
-
+        CommandApplier.Applied applied;
+        try {
+            applied = CommandApplier.apply(request.commands(), state, next + 1, now);
+        } catch (InvalidCommandException invalid) {
+            // Invariant 5: nothing from a bad batch is appended. The task fails and is retried.
+            recordFailure(shard, state, token.scheduledEventId(), new Failure("InvalidCommand", invalid.getMessage(), ""), null);
+            throw invalid;
+        }
         List<Event> toAppend = new ArrayList<>();
         toAppend.add(new Event.WorkflowTaskCompleted(next, now, token.scheduledEventId()));
         toAppend.addAll(applied.events());
+        StateExtras extras = applied.extras()
+                .plus(StateExtras.none().withCancelTimers(new TimerSelector(TimerTask.WORKFLOW_TASK_TIMEOUT, token.scheduledEventId()))
+                        .withWtFailures(state.wtFailures(), 0));
         try {
-            AppendResult result = history.append(shard, new AppendRequest(token.workflowId(), token.runId(), next,
-                    toAppend, applied.newTasks(), List.of(), applied.newState()));
-            result.tasks().forEach(matching::push);
+            push(history.append(shard, new AppendRequest(token.workflowId(), token.runId(), next,
+                    toAppend, applied.newTasks(), List.of(), applied.newState(), extras)));
         } catch (HistoryConflictException moved) {
             throw new StaleTaskException("history moved while the workflow task was being answered");
         }
     }
 
-    public Optional<PollActivityTaskResponse> pollActivityTask(PollTaskRequest request) throws InterruptedException {
-        long deadline = System.nanoTime() + pollTimeout.toNanos();
-        while (true) {
-            Duration remaining = Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
-            Optional<TransferTask> polled = matching.poll(TransferTask.ACTIVITY, request.taskQueue(), remaining);
-            if (polled.isEmpty()) {
-                return Optional.empty();
-            }
-            TransferTask task = polled.get();
-            ShardContext shard = shards.shardFor(task.workflowId());
-            for (int attempt = 0; attempt < CONFLICT_RETRIES; attempt++) {
-                Optional<ExecutionState> state = history.loadExecution(task.shardId(), task.workflowId(), task.runId());
-                if (state.isEmpty() || state.get().state() != ExecutionState.RUNNING) {
-                    break;
-                }
-                List<Event> events = history.readHistory(task.shardId(), task.workflowId(), task.runId());
-                Event.ActivityTaskScheduled scheduled = events.stream()
-                        .filter(e -> e.eventId() == task.scheduledEventId() && e instanceof Event.ActivityTaskScheduled)
-                        .map(e -> (Event.ActivityTaskScheduled) e).findFirst().orElse(null);
-                boolean alreadyStarted = events.stream().anyMatch(
-                        e -> e instanceof Event.ActivityTaskStarted s && s.scheduledEventId() == task.scheduledEventId());
-                if (scheduled == null || alreadyStarted) {
-                    break;
-                }
-                long next = state.get().nextEventId();
-                try {
-                    history.append(shard, new AppendRequest(task.workflowId(), task.runId(), next,
-                            List.of(new Event.ActivityTaskStarted(
-                                    next, clock.instant(), task.scheduledEventId(), 1, request.workerId())),
-                            List.of(), List.of(task.taskId()), null));
-                } catch (HistoryConflictException moved) {
-                    continue; // another write landed first: reload and try again
-                }
-                return Optional.of(new PollActivityTaskResponse(
-                        new TaskToken(task.shardId(), task.workflowId(), task.runId(), task.scheduledEventId(), 1),
-                        scheduled.activityType(), scheduled.input(),
-                        IdempotencyKey.of(task.runId(), task.scheduledEventId()), 1)); // Phase 1: no retries yet, so always attempt 1
-            }
+    public void failWorkflowTask(RespondWorkflowTaskFailedRequest request) {
+        TaskToken token = request.taskToken();
+        ShardContext shard = shards.shardFor(token.workflowId());
+        ExecutionState state = loadInFlight(token);
+        try {
+            recordFailure(shard, state, token.scheduledEventId(), request.failure(), null);
+        } catch (HistoryConflictException moved) {
+            throw new StaleTaskException("history moved while the workflow task failure was being recorded");
         }
     }
 
-    public void completeActivityTask(RespondActivityTaskCompletedRequest request) {
-        TaskToken token = request.taskToken();
-        ShardContext shard = shards.shardFor(token.workflowId());
-        for (int attempt = 0; attempt < CONFLICT_RETRIES; attempt++) {
-            ExecutionState state = history.loadExecution(token.shardId(), token.workflowId(), token.runId())
-                    .orElseThrow(() -> new StaleTaskException("run " + token.runId() + " does not exist"));
-            List<Event> events = history.readHistory(token.shardId(), token.workflowId(), token.runId());
-            boolean started = events.stream().anyMatch(
-                    e -> e instanceof Event.ActivityTaskStarted s && s.scheduledEventId() == token.scheduledEventId());
-            boolean closed = events.stream().anyMatch(e -> e instanceof Event.ActivityTaskCompleted c
-                    && c.scheduledEventId() == token.scheduledEventId());
-            if (state.state() != ExecutionState.RUNNING || !started || closed) {
-                throw new StaleTaskException("activity " + token.scheduledEventId() + " is not in flight");
-            }
-            long next = state.nextEventId();
-            Instant now = clock.instant();
-            try {
-                AppendResult result = history.append(shard, new AppendRequest(token.workflowId(), token.runId(), next,
-                        List.of(new Event.ActivityTaskCompleted(next, now, token.scheduledEventId(), request.result()),
-                                new Event.WorkflowTaskScheduled(next + 1, now, state.taskQueue())),
-                        List.of(new NewTransferTask(TransferTask.WORKFLOW, next + 1, state.taskQueue())),
-                        List.of(), null));
-                result.tasks().forEach(matching::push);
-                return;
-            } catch (HistoryConflictException moved) {
-                // reload and look again
-            }
+    private ExecutionState loadInFlight(TaskToken token) {
+        ExecutionState state = history.loadExecution(token.shardId(), token.workflowId(), token.runId())
+                .orElseThrow(() -> new StaleTaskException("run " + token.runId() + " does not exist"));
+        List<Event> events = history.readHistory(token.shardId(), token.workflowId(), token.runId());
+        if (state.state() != ExecutionState.RUNNING || !inFlight(state, events, token.scheduledEventId())) {
+            throw new StaleTaskException("workflow task " + token.scheduledEventId() + " is not the task in flight");
         }
-        throw new StaleTaskException("history kept moving while the activity was being completed");
+        return state;
+    }
+
+    /**
+     * The task failed ({@code failure} non-null) or timed out ({@code consumedTimerId} is the firing
+     * timeout timer). The first consecutive failure is appended; later ones only move the counter.
+     * The retry timer's delay is {@code initial * 2^(failures-1)}, capped.
+     */
+    private void recordFailure(ShardContext shard, ExecutionState state, long scheduledEventId, Failure failure, Long consumedTimerId) {
+        int failures = state.wtFailures();
+        Instant now = clock.instant();
+        StateExtras extras = StateExtras.none()
+                .withWtFailures(failures, failures + 1)
+                .withNewTimers(new NewTimer(TimerTask.WORKFLOW_TASK_RETRY,
+                        now.plus(RetryBackoff.delayAfter(taskRetry, failures + 1)), scheduledEventId, failures + 1));
+        extras = consumedTimerId != null
+                ? extras.withConsumedTimers(consumedTimerId)
+                : extras.withCancelTimers(new TimerSelector(TimerTask.WORKFLOW_TASK_TIMEOUT, scheduledEventId));
+        if (failures == 0) {
+            Event event = failure != null
+                    ? new Event.WorkflowTaskFailed(state.nextEventId(), now, scheduledEventId, failure)
+                    : new Event.WorkflowTaskTimedOut(state.nextEventId(), now, scheduledEventId);
+            push(history.append(shard, new AppendRequest(state.workflowId(), state.runId(), state.nextEventId(),
+                    List.of(event), List.of(), List.of(), null, extras)));
+        } else {
+            push(history.change(shard, new StateChange(state.workflowId(), state.runId(), state.nextEventId(),
+                    List.of(), List.of(), extras)));
+        }
+    }
+
+    // ---------------------------------------------------------------- activities (facade)
+
+    public Optional<PollActivityTaskResponse> pollActivityTask(PollTaskRequest request) throws InterruptedException {
+        return activities.poll(request);
+    }
+
+    public void completeActivityTask(RespondActivityTaskCompletedRequest request) {
+        activities.complete(request);
+    }
+
+    public void failActivityTask(RespondActivityTaskFailedRequest request) {
+        activities.fail(request);
     }
 
     public GetHistoryResponse getHistory(String workflowId, UUID runId) {
         ShardContext shard = shards.shardFor(workflowId);
         return new GetHistoryResponse(history.readHistory(shard.shardId(), workflowId, runId));
+    }
+
+    // ----------------------------------------------------------------------- timers
+
+    /** WORKFLOW_TASK_TIMEOUT: the worker that took the task went silent. Handled like a failure. */
+    void fireWorkflowTaskTimeout(TimerTask timer) {
+        ShardContext shard = shards.shardFor(timer.workflowId());
+        for (int i = 0; i < CONFLICT_RETRIES; i++) {
+            Optional<ExecutionState> state = history.loadExecution(timer.shardId(), timer.workflowId(), timer.runId());
+            if (state.isEmpty() || state.get().state() != ExecutionState.RUNNING) {
+                discard(timer);
+                return;
+            }
+            try {
+                recordFailure(shard, state.get(), timer.startedEventId(), null, timer.taskId());
+                return;
+            } catch (HistoryConflictException moved) {
+                // reload and decide again
+            } catch (TimerGoneException handled) {
+                return;
+            }
+        }
+        throw new IllegalStateException("history kept moving while workflow task timer " + timer.taskId() + " fired");
+    }
+
+    /** WORKFLOW_TASK_RETRY: the backoff is over; re-deliver the same task. */
+    void fireWorkflowTaskRetry(TimerTask timer) {
+        ShardContext shard = shards.shardFor(timer.workflowId());
+        Optional<ExecutionState> state = history.loadExecution(timer.shardId(), timer.workflowId(), timer.runId());
+        if (state.isEmpty() || state.get().state() != ExecutionState.RUNNING || state.get().wtFailures() == 0) {
+            discard(timer);
+            return;
+        }
+        try {
+            push(history.change(shard, new StateChange(timer.workflowId(), timer.runId(), state.get().nextEventId(),
+                    List.of(new NewTransferTask(TransferTask.WORKFLOW, timer.startedEventId(), state.get().taskQueue())),
+                    List.of(), StateExtras.none().withConsumedTimers(timer.taskId())
+                            .withWtFailures(state.get().wtFailures(), state.get().wtFailures()))));
+        } catch (HistoryConflictException | TimerGoneException moved) {
+            discard(timer);
+            if (moved instanceof HistoryConflictException) {
+                throw (HistoryConflictException) moved; // the processor will bring it back
+            }
+        }
+    }
+
+    /** USER_TIMER: record that it fired and wake the workflow. */
+    void fireUserTimer(TimerTask timer) {
+        ShardContext shard = shards.shardFor(timer.workflowId());
+        for (int i = 0; i < CONFLICT_RETRIES; i++) {
+            Optional<ExecutionState> state = history.loadExecution(timer.shardId(), timer.workflowId(), timer.runId());
+            if (state.isEmpty() || state.get().state() != ExecutionState.RUNNING) {
+                discard(timer);
+                return;
+            }
+            Event started = history.readEvent(timer.shardId(), timer.workflowId(), timer.runId(), timer.startedEventId())
+                    .orElseThrow(() -> new IllegalStateException("no TimerStarted at event " + timer.startedEventId()));
+            long next = state.get().nextEventId();
+            Instant now = clock.instant();
+            try {
+                push(history.append(shard, new AppendRequest(timer.workflowId(), timer.runId(), next,
+                        List.of(new Event.TimerFired(next, now, ((Event.TimerStarted) started).timerId()),
+                                new Event.WorkflowTaskScheduled(next + 1, now, state.get().taskQueue())),
+                        List.of(new NewTransferTask(TransferTask.WORKFLOW, next + 1, state.get().taskQueue())), List.of(), null,
+                        StateExtras.none().withConsumedTimers(timer.taskId()))));
+                return;
+            } catch (HistoryConflictException moved) {
+                // reload
+            } catch (TimerGoneException handled) {
+                return;
+            }
+        }
+        throw new IllegalStateException("history kept moving while timer " + timer.taskId() + " fired");
+    }
+
+    private void discard(TimerTask timer) {
+        try {
+            history.change(shards.shardFor(timer.workflowId()), new StateChange(timer.workflowId(), timer.runId(), null,
+                    List.of(), List.of(), StateExtras.none().withConsumedTimers(timer.taskId())));
+        } catch (TimerGoneException alreadyGone) {
+            // someone consumed it first: nothing to do
+        }
     }
 }

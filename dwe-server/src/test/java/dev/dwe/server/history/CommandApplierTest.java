@@ -119,13 +119,77 @@ class CommandApplierTest {
     @Test
     void commandsThatArriveInLaterPhasesAreRejectedNotSilentlyDropped() {
         for (Command unsupported : List.<Command>of(
-                new Command.StartTimer("t", Duration.ofSeconds(1)),
                 new Command.CancelTimer("t"),
                 new Command.RequestCancelActivityTask(5),
-                new Command.RecordMarker("m", null),
                 new Command.ContinueAsNewWorkflowExecution(null))) {
             assertThrows(InvalidCommandException.class,
                     () -> CommandApplier.apply(List.of(unsupported), RUNNING, 6, T), unsupported.toString());
         }
+    }
+
+    // ---------------------------------------------------------------- Phase 2
+
+    @Test
+    void schedulingAnActivityAlsoCreatesItsActivityRowAndScheduleToStartTimer() {
+        var applied = CommandApplier.apply(List.of(schedule("charge", "payments")), RUNNING, 6, T);
+
+        assertEquals(List.of(new NewActivity(6)), applied.extras().newActivities());
+        assertEquals(List.of(new NewTimer(TimerTask.ACTIVITY_SCHEDULE_TO_START, T.plusSeconds(10), 6, 1)),
+                applied.extras().newTimers());
+    }
+
+    @Test
+    void withNoScheduleToStartThereIsNoSuchTimer() {
+        var command = new Command.ScheduleActivityTask("charge", null, RETRY, new ActivityTimeouts(null, Duration.ofSeconds(60)), null);
+
+        var applied = CommandApplier.apply(List.of(command), RUNNING, 6, T);
+
+        assertTrue(applied.extras().newTimers().isEmpty());
+    }
+
+    @Test
+    void startToCloseIsRequiredSoNoActivityCanStrand() {
+        for (ActivityTimeouts bad : new ActivityTimeouts[] {
+            null, new ActivityTimeouts(Duration.ofSeconds(1), null), new ActivityTimeouts(null, Duration.ZERO)}) {
+            var command = new Command.ScheduleActivityTask("charge", null, RETRY, bad, null);
+            var e = assertThrows(InvalidCommandException.class, () -> CommandApplier.apply(List.of(command), RUNNING, 6, T));
+            assertTrue(e.getMessage().contains("startToClose"), e.getMessage());
+        }
+    }
+
+    @Test
+    void aMissingRetryPolicyIsRecordedAsTheDefaultSoHistoryStatesWhatWasApplied() {
+        var command = new Command.ScheduleActivityTask("charge", null, null, TIMEOUTS, null);
+
+        var applied = CommandApplier.apply(List.of(command), RUNNING, 6, T);
+
+        assertEquals(3, ((Event.ActivityTaskScheduled) applied.events().get(0)).retryPolicy().maximumAttempts());
+    }
+
+    @Test
+    void startTimerBecomesATimerStartedEventAndAUserTimerFiringAfterTheDelay() {
+        var applied = CommandApplier.apply(List.of(new Command.StartTimer("t0", Duration.ofSeconds(5))), RUNNING, 6, T);
+
+        assertEquals(List.<Event>of(new Event.TimerStarted(6, T, "t0", Duration.ofSeconds(5))), applied.events());
+        assertEquals(List.of(new NewTimer(TimerTask.USER_TIMER, T.plusSeconds(5), 6, 1)), applied.extras().newTimers());
+        assertTrue(applied.newTasks().isEmpty(), "a timer needs no worker task until it fires");
+    }
+
+    @Test
+    void aTimerNeedsAnIdAndAPositiveDelay() {
+        assertThrows(InvalidCommandException.class, () -> CommandApplier.apply(
+                List.of(new Command.StartTimer(" ", Duration.ofSeconds(1))), RUNNING, 6, T));
+        assertThrows(InvalidCommandException.class, () -> CommandApplier.apply(
+                List.of(new Command.StartTimer("t", Duration.ZERO)), RUNNING, 6, T));
+        assertThrows(InvalidCommandException.class, () -> CommandApplier.apply(
+                List.of(new Command.StartTimer("t", null)), RUNNING, 6, T));
+    }
+
+    @Test
+    void recordMarkerBecomesAMarkerRecordedEvent() {
+        var applied = CommandApplier.apply(List.of(new Command.RecordMarker("SideEffect", TextNode.valueOf("v"))), RUNNING, 6, T);
+
+        assertEquals(List.<Event>of(new Event.MarkerRecorded(6, T, "SideEffect", TextNode.valueOf("v"))), applied.events());
+        assertTrue(applied.newTasks().isEmpty());
     }
 }

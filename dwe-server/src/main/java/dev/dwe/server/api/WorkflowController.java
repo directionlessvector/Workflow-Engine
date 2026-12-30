@@ -5,7 +5,9 @@ import dev.dwe.common.api.PollActivityTaskResponse;
 import dev.dwe.common.api.PollTaskRequest;
 import dev.dwe.common.api.PollWorkflowTaskResponse;
 import dev.dwe.common.api.RespondActivityTaskCompletedRequest;
+import dev.dwe.common.api.RespondActivityTaskFailedRequest;
 import dev.dwe.common.api.RespondWorkflowTaskCompletedRequest;
+import dev.dwe.common.api.RespondWorkflowTaskFailedRequest;
 import dev.dwe.common.api.StartWorkflowRequest;
 import dev.dwe.common.api.StartWorkflowResponse;
 import dev.dwe.server.service.WorkflowService;
@@ -59,5 +61,15 @@ class WorkflowController {
     @PostMapping("/activity-tasks/complete")
     void completeActivityTask(@RequestBody RespondActivityTaskCompletedRequest request) {
         service.completeActivityTask(request);
+    }
+
+    @PostMapping("/workflow-tasks/fail")
+    void failWorkflowTask(@RequestBody RespondWorkflowTaskFailedRequest request) {
+        service.failWorkflowTask(request);
+    }
+
+    @PostMapping("/activity-tasks/fail")
+    void failActivityTask(@RequestBody RespondActivityTaskFailedRequest request) {
+        service.failActivityTask(request);
     }
 }

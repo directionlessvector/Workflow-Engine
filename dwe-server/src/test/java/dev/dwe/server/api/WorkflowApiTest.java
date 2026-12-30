@@ -177,14 +177,17 @@ class WorkflowApiTest extends DbTest {
 
         var response = rest.postForEntity("/api/workflow-tasks/complete",
                 new RespondWorkflowTaskCompletedRequest(wt.taskToken(),
-                        List.of(schedule("charge", "payments"), new Command.StartTimer("t", Duration.ofSeconds(1)))),
+                        List.of(schedule("charge", "payments"), new Command.CancelTimer("t"))),
                 ErrorResponse.class);
 
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
         assertEquals("INVALID_COMMAND", response.getBody().code());
-        assertEquals(3, history("order-1", run).size(), "not even the valid first command was appended");
-        assertEquals(4L, jdbc.queryForObject("SELECT next_event_id FROM workflow_executions", Long.class));
+        var events = history("order-1", run);
+        assertEquals(4, events.size(), "only the task failure: not even the valid first command was appended");
+        assertTrue(events.get(3) instanceof Event.WorkflowTaskFailed, "the bad batch fails the task, which will be retried");
+        assertEquals(5L, jdbc.queryForObject("SELECT next_event_id FROM workflow_executions", Long.class));
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM transfer_tasks", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM timer_tasks WHERE kind = 7", Integer.class));
     }
 
     @Test

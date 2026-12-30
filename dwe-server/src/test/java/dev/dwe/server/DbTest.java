@@ -17,7 +17,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"dwe.shard.auto-start=false", "dwe.matching.poll-timeout=500ms"})
+        properties = {"dwe.shard.auto-start=false", "dwe.matching.poll-timeout=500ms", "dwe.timer.dispatcher=false"})
 @Import(PostgresContainerConfig.class)
 public abstract class DbTest {
 

@@ -206,12 +206,8 @@ Verify with `graphify importers` rather than by reading import blocks.
 
 ## 8. Current focus
 
-Phases 0 and 1 are built. Phase 1's four exit criteria pass: `placeOrder` completes with the
-exact 17-event history, a worker killed between `charge` and `reserve` is replaced and `charge`
-runs once, a lease acquire blocks while a history write is open, and writes commit in `task_id`
-order. Next is Phase 2 (determinism detection and idempotency keys), starting from its exit
-criteria as failing tests. Nothing in Phase 2 has started.
-
-The Phase 1 gaps are listed in `docs/07-progress.md`, most importantly: no timeouts or retries,
-so a task is stranded if its worker dies after taking it; no idempotency key; no divergence
-detection. The graph exists (`graphify-out/`); run `graphify update .` after code changes.
+Phases 0 and 1 are built and accepted. Phase 2 is in progress: checkpoint A (SDK: replay rounds,
+non-determinism detection, wire shape) and checkpoint B (server: activity state machine, timers,
+workflow-task failure) are built; checkpoint C (end-to-end exits with real processes) is next. The plan
+is `docs/superpowers/plans/2026-12-29-phase-2.md`; `handsoff.md` at the repo root says where the last
+session stopped. The graph exists (`graphify-out/`); run `graphify update .` after code changes.
