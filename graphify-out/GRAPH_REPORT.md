@@ -1,38 +1,40 @@
 # Graph Report - repo  (2026-12-30)
 
 ## Corpus Check
-- 225 files · ~93,229 words
+- 235 files · ~102,981 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 4 file(s) not represented in the graph (top: (none) 1, .jar 1, .properties 1)
 
 ## Summary
-- 2110 nodes · 7208 edges · 108 communities (54 shown, 54 thin omitted)
-- Extraction: 79% EXTRACTED · 21% INFERRED · 0% AMBIGUOUS · INFERRED: 1504 edges (avg confidence: 0.87)
+- 2243 nodes · 7959 edges · 107 communities (53 shown, 54 thin omitted)
+- Extraction: 79% EXTRACTED · 21% INFERRED · 0% AMBIGUOUS · INFERRED: 1711 edges (avg confidence: 0.87)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ccba2556`
+- Built from commit: `3aa5b78f`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - Event
 - ShardFencingTest
-- 03 — Failure modes
+- duration
+- .now
 - EventType
 - ServiceTest
 - Durable Workflow Engine (DWE)
-- Worker.java
-- 02 — Data model
+- DweJson.java
+- ForwardingTest.java
 - javax.sql.DataSource
 - postgres
 - spring
 - 01 — Architecture
-- WorkflowContext
+- RandomAndSideEffectTest
 - V1__initial_schema.sql
 - DweServerApplication.java
 - with
 - .spawn
+- assertequals
 - WorkflowApiTest
 - E2eHarness
 - WorkflowReplayerTest
@@ -54,13 +56,12 @@
 - .acquire
 - H
 - .history
-- .newActivityStub
-- WorkflowController.java
+- ActivityService
 - dev.dwe.common.Failure
 - WorkerMain.java
 - Phase 3 Implementation Plan: sharding, leases, failover
 - ApiJsonTest
-- dev.dwe.common.event.Event
+- list
 - .of
 - MatchingService
 - .mapper
@@ -69,40 +70,40 @@
 - ReplayRoundsTest
 - DestroyedError
 - WorkflowCodeException
-- WorkflowContext
+- com.fasterxml.jackson.databind.JsonNode
 - .run
-- PausableDataSource
+- PollTaskRequest
 - WorkflowService
-- WorkflowReplayer
+- WorkflowTaskStarted
 - LeaseRenewer
 - HistoryStore
 - .start
-- list
+- WorkflowService.java
 - TaskIdOrderTest
-- 04 — Build phases
+- 02 — Data model
 - TopologyPollingTest
 - RenewUnderLoadTest
 - ForwardingTest
-- Command.java
+- WorkerLoopTest.java
 - JsonValuesTest.java
 - .bootstrap
 - RetryBackoffTest
-- DbTest
+- JsonbReplayTest.java
 - DweClient
-- WorkflowTaskFailed
-- 05 — Testing strategy
+- FailoverAcquisitionTest
+- ActivityStateTest
+- .append
 - RenewNotBlockedByWriteTest
-- OwnerDirectory
+- .scheduleUnlessPending
 - .main
-- 07 — Progress log
+- RetryAfterCommitTest
 - .history
-- Design answers
-- ShardManager
+- CLAUDE.md — agent context for this repo
+- ShardForwarder.java
 - TransferTaskRecoveryTest
-- ConnectionSettingsTest.java
-- ActivityConflictException.java
+- ShardManager.java
+- ShardReloadBenchmark
 - ShardCountMismatchException
-- TimerProcessor.java
 - DbTestIsolationTest.java
 - DweApiException
 - TaskIdAllocator
@@ -113,45 +114,45 @@
 - StaleTaskException
 
 ## God Nodes (most connected - your core abstractions)
-1. `Event` - 71 edges
-2. `ShardManager` - 67 edges
-3. `HistoryStore` - 49 edges
-4. `H` - 49 edges
-5. `ShardContext` - 48 edges
-6. `DbTest` - 44 edges
-7. `DweClient` - 40 edges
-8. `WorkflowService` - 37 edges
-9. `WorkerLoopTest` - 34 edges
-10. `EventType` - 33 edges
+1. `ShardManager` - 81 edges
+2. `Event` - 71 edges
+3. `HistoryStore` - 65 edges
+4. `DweClient` - 51 edges
+5. `H` - 49 edges
+6. `E2eHarness` - 46 edges
+7. `WorkflowService` - 44 edges
+8. `DbTest` - 42 edges
+9. `MatchingService` - 40 edges
+10. `TimerProcessor` - 40 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Phase 3 — Sharding, leases, fencing (1 week)` --references--> `Phase2ExitTest`  [INFERRED]
-  docs/04-phases.md → dwe-examples/src/test/java/dev/dwe/examples/Phase2ExitTest.java
-- `Task B4: Two servers end to end` --references--> `Phase2ExitTest`  [INFERRED]
-  docs/superpowers/plans/2026-12-30-phase-3.md → dwe-examples/src/test/java/dev/dwe/examples/Phase2ExitTest.java
 - `Task C1: Transfer scan backstop` --references--> `MatchingService`  [INFERRED]
   docs/superpowers/plans/2026-12-30-phase-3.md → dwe-server/src/main/java/dev/dwe/server/matching/MatchingService.java
+- `ADR-024 — Owner discovery by the shards table, one-hop forwarding, decided on the local flag` --references--> `RetryAfterCommitTest`  [INFERRED]
+  docs/06-decisions.md → dwe-server/src/test/java/dev/dwe/server/api/RetryAfterCommitTest.java
+- `History size limits` --references--> `ContinueAsNewWorkflowExecution`  [INFERRED]
+  docs/02-data-model.md → dwe-common/src/main/java/dev/dwe/common/command/Command.java
 - `Checkpoint B: server` --references--> `WorkerLoopTest`  [INFERRED]
   docs/superpowers/plans/2026-12-29-phase-2.md → dwe-sdk/src/test/java/dev/dwe/sdk/worker/WorkerLoopTest.java
-- `Phase 2 — Determinism and idempotency (1 week)` --references--> `Phase2ExitTest`  [INFERRED]
-  docs/04-phases.md → dwe-examples/src/test/java/dev/dwe/examples/Phase2ExitTest.java
+- `Task B4: Two servers end to end` --references--> `Phase2ExitTest`  [INFERRED]
+  docs/superpowers/plans/2026-12-30-phase-3.md → dwe-examples/src/test/java/dev/dwe/examples/Phase2ExitTest.java
 
 ## Import Cycles
 - None detected.
 
-## Communities (108 total, 54 thin omitted)
+## Communities (107 total, 54 thin omitted)
 
 ### Community 0 - "Event"
 Cohesion: 0.07
-Nodes (18): Event types, Event, ActivityTaskCanceled, ActivityTaskCancelRequested, ActivityTaskCompleted, ActivityTaskFailed, ActivityTaskTimedOut, TimerCanceled (+10 more)
+Nodes (30): Event types, `timer_tasks`, Phase 1 — Single-shard core loop (1 week), ADR-020 — Workflow-task failure, timeouts and the timer processor, 2026-12-30 — Phase 2, checkpoint B: server (activity state machine, timers, task failure), 2026-12-30 — Phase 2, checkpoint C: the exit criteria with real processes, Claims ledger, FailWorkflowExecution (+22 more)
 
 ### Community 1 - "ShardFencingTest"
-Cohesion: 0.24
-Nodes (5): StartResult, AutocommitStartPath, BrokenJoinStartPath, ShardFencingTest, StartPath
+Cohesion: 0.18
+Nodes (6): StartResult, AutocommitStartPath, BrokenJoinStartPath, ShardFencingTest, StartPath, StartSql
 
-### Community 3 - "03 — Failure modes"
-Cohesion: 0.14
-Nodes (15): 03 — Failure modes, 10. Sticky cache failover, 11. Backpressure and the noisy neighbour, 12. Lost `sideEffect()` value, 2. Duplicate activity side effect, 3. Split-brain shard ownership, 4. History growth, 5. Poison workflow task (+7 more)
+### Community 3 - ".now"
+Cohesion: 0.07
+Nodes (28): 1. Invariants — never violate these, 03 — Failure modes, 10. Sticky cache failover, 11. Backpressure and the noisy neighbour, 12. Lost `sideEffect()` value, 1. Non-determinism on replay, 2. Duplicate activity side effect, 3. Split-brain shard ownership (+20 more)
 
 ### Community 4 - "EventType"
 Cohesion: 0.07
@@ -159,19 +160,15 @@ Nodes (25): EventType, ACTIVITY_TASK_CANCEL_REQUESTED, ACTIVITY_TASK_CANCELED, A
 
 ### Community 5 - "ServiceTest"
 Cohesion: 0.10
-Nodes (14): 2026-12-30 — Phase 2, checkpoint B fixes: three bugs and the fencing audit, 2026-12-30 — Phase 2, checkpoint B: review findings fixed (ADR-021), PollWorkflowTaskResponse, RespondActivityTaskFailedRequest, RespondWorkflowTaskFailedRequest, CompleteWorkflowExecution, ActivityRecoveryTest, EventLandsDuringCompletionTest (+6 more)
+Nodes (11): 2026-12-30 — Phase 2, checkpoint B fixes: three bugs and the fencing audit, 2026-12-30 — Phase 2, checkpoint B: review findings fixed (ADR-021), RespondActivityTaskFailedRequest, CompleteWorkflowExecution, ActivityRecoveryTest, MutableClock, OnePendingWorkflowTaskTest, PollAndRetryFailureTest (+3 more)
 
 ### Community 6 - "Durable Workflow Engine (DWE)"
 Cohesion: 0.20
 Nodes (10): Docs, Durable Workflow Engine (DWE), Headline results, Layout, Non-goals, Running locally, Status, The core idea (+2 more)
 
-### Community 8 - "02 — Data model"
-Cohesion: 0.13
-Nodes (11): 02 — Data model, Commands, History size limits, Leases, Retention, Task ids, Timing, ADR-012 — The server assigns the next run id on ContinueAsNew (+3 more)
-
 ### Community 9 - "javax.sql.DataSource"
-Cohesion: 0.14
-Nodes (3): ServerConfig, PostgresContainerConfig, ClockConfig
+Cohesion: 0.05
+Nodes (8): TopologyController, ServerConfig, LeasePool, OwnerDirectory, PausableDataSource, Pause, PostgresContainerConfig, ClockConfig
 
 ### Community 10 - "postgres"
 Cohesion: 0.12
@@ -182,12 +179,12 @@ Cohesion: 0.12
 Nodes (16): name, hikari, password, url, username, web, include, enabled (+8 more)
 
 ### Community 12 - "01 — Architecture"
-Cohesion: 0.08
-Nodes (23): 2. graphify, 2a. graphify notes for this repo, 3. superpowers, 4. Module layout, 5. Conventions, 6. Where things live, 7. Working rules for the agent, 8. Current focus (+15 more)
+Cohesion: 0.14
+Nodes (13): 01 — Architecture, 1. The defining split, 2. Components, 3. The control loop in detail, 4. Shard ownership and fencing, 5. Sticky execution cache, 6. Timers, 7. Deployment topology (AWS) (+5 more)
 
-### Community 13 - "WorkflowContext"
-Cohesion: 0.17
-Nodes (10): 1. Invariants — never violate these, 1. Non-determinism on replay, Phase 2 — Determinism and idempotency (1 week), Workflow, Effecting, EffectingImpl, Rolling, RollingImpl (+2 more)
+### Community 13 - "RandomAndSideEffectTest"
+Cohesion: 0.24
+Nodes (5): RandomAndSideEffectTest, Effecting, EffectingImpl, Rolling, RollingImpl
 
 ### Community 14 - "V1__initial_schema.sql"
 Cohesion: 0.27
@@ -198,19 +195,15 @@ Cohesion: 0.08
 Nodes (21): jobs, test, name, on, push, permissions, contents, if (+13 more)
 
 ### Community 24 - ".spawn"
-Cohesion: 0.16
-Nodes (4): 2026-12-29 — Phase 2, checkpoint A: SDK (replay rounds, non-determinism, wire shape), DeterministicExecutor, Coroutine, DeterministicExecutorTest
-
-### Community 26 - "WorkflowApiTest"
-Cohesion: 0.25
-Nodes (5): PollTaskRequest, RespondActivityTaskCompletedRequest, RespondWorkflowTaskCompletedRequest, TaskToken, WorkflowApiTest
+Cohesion: 0.13
+Nodes (6): 2026-12-29 — Phase 2, checkpoint A: SDK (replay rounds, non-determinism, wire shape), DeterministicExecutor, Coroutine, DestroyedCoroutineTest, Steps, DeterministicExecutorTest
 
 ### Community 27 - "E2eHarness"
 Cohesion: 0.06
-Nodes (15): 2026-12-29 — Phase 1, checkpoint 3: SDK, placeOrder, and the two end-to-end exits, 2026-12-30 — Phase 3 checkpoint B: two servers, routing and discovery, Scenario, CountingDownstream, E2eHarness, Phase2ExitTest, PlaceOrderEndToEndTest, TwoServerTest (+7 more)
+Nodes (22): Phase 3 — Sharding, leases, fencing (1 week), 2026-12-29 — Phase 1, checkpoint 3: SDK, placeOrder, and the two end-to-end exits, 2026-12-30 — Phase 3 checkpoint B: two servers, routing and discovery, 2026-12-30 — Phase 3 checkpoint C: failover, scan, split-brain, reload time, StartWorkflowRequest, Scenario, CountingDownstream, E2eHarness (+14 more)
 
 ### Community 28 - "WorkflowReplayerTest"
-Cohesion: 0.13
+Cohesion: 0.12
 Nodes (13): WorkflowReplayerTest, Broken, BrokenImpl, Inventory, Order, OrderWorkflow, OrderWorkflowImpl, Outcome (+5 more)
 
 ### Community 30 - "Worker"
@@ -226,48 +219,60 @@ Cohesion: 0.13
 Nodes (4): TimerProcessor, Entry, TimerProcessorTest, ManualClock
 
 ### Community 37 - "Command"
-Cohesion: 0.12
-Nodes (11): 2026-12-30 — Phase 2, checkpoint B: server (activity state machine, timers, task failure), The threads they will pull, and the answers, Out of scope, Command, CancelTimer, FailWorkflowExecution, RecordMarker, RequestCancelActivityTask (+3 more)
+Cohesion: 0.08
+Nodes (21): Commands, ADR-012 — The server assigns the next run id on ContinueAsNew, 07 — Progress log, 2026-12-29 — Docs: fencing redesign before Phase 1, 2026-12-29 — Phase 0: skeleton and schema, 2026-12-29 — Phase 1, checkpoint 1: wire DTOs, shard leases, fenced start, 2026-12-29 — Project defined, Log (+13 more)
 
 ### Community 38 - "org.springframework.http.ResponseEntity"
-Cohesion: 0.18
-Nodes (3): ApiExceptionHandler, NotShardOwnerException, ShardUnavailableException
+Cohesion: 0.09
+Nodes (4): ApiExceptionHandler, NotShardOwnerException, ShardUnavailableException, WorkflowController
 
 ### Community 39 - "org.junit.jupiter.api.Test"
-Cohesion: 0.10
-Nodes (8): ADR-014 — Stable event codes and explicit JSON type names, CommandJsonTest, TypeReference<List<Command>>, EventTypeCodesTest, Pinned, LeaseRenewerTest, ShardBootstrapTest, TaskIdAllocatorTest
+Cohesion: 0.08
+Nodes (11): ADR-014 — Stable event codes and explicit JSON type names, 2026-12-30 — Phase 3 checkpoint A: shards and leases inside one process, Failing tests, in the order they are written, CommandJsonTest, TypeReference<List<Command>>, EventTypeCodesTest, Pinned, LeaseRenewerTest (+3 more)
+
+### Community 40 - "ShardManager"
+Cohesion: 0.12
+Nodes (3): ADR-022 — Routing by FNV-1a, a fixed shard count, and fair share for one TTL, ShardManager, ShardRouter
 
 ### Community 41 - "SchemaMigrationTest"
-Cohesion: 0.13
+Cohesion: 0.11
 Nodes (4): SchemaMigrationTest, Col, PartialIndexesEnforceTheirRules, SqlAction
 
 ### Community 42 - ".apply"
-Cohesion: 0.13
-Nodes (8): ScheduleActivityTask, StartTimer, CommandApplier, Applied, ExecutionState, InvalidCommandException, CommandApplierTest, Architecture at a glance
+Cohesion: 0.18
+Nodes (5): ScheduleActivityTask, StartTimer, ExecutionState, CommandApplierTest, Architecture at a glance
 
 ### Community 43 - "06 — Decision records"
-Cohesion: 0.09
-Nodes (23): Phase 1 — Single-shard core loop (1 week), 06 — Decision records, ADR-001 — Replay-based durability over step-table checkpointing, ADR-002 — Postgres as source of truth, Kafka for transport only, ADR-003 — Transactional outbox, not dual write, ADR-004 — Fencing tokens over distributed locks, ADR-005 — Stable idempotency keys excluding attempt number, ADR-006 — Workflow task failures retry forever; activity failures do not (+15 more)
+Cohesion: 0.07
+Nodes (29): `activity_state` — attempts and the idempotency key, `history_events` — the append-only log, `shards` — lease and fencing, Tables, `transfer_tasks` — the outbox, `workflow_executions` — mutable state, 06 — Decision records, ADR-001 — Replay-based durability over step-table checkpointing (+21 more)
+
+### Community 44 - ".acquire"
+Cohesion: 0.20
+Nodes (4): ShardLease, ShardLeaseRepository, TopologyTest, ShardLeaseTest
 
 ### Community 46 - ".history"
-Cohesion: 0.16
-Nodes (9): ActivityTimeouts, ActivityTaskScheduled, RetryPolicy, JsonbReplayTest, Inner, Numeric, NumericImpl, Payload (+1 more)
-
-### Community 47 - ".newActivityStub"
 Cohesion: 0.17
-Nodes (4): ActivityOptions, ActivityStubFactory, DestroyedCoroutineTest, Steps
+Nodes (10): ActivityTimeouts, ActivityTaskScheduled, RetryPolicy, Samples, JsonbReplayTest, Inner, Numeric, NumericImpl (+2 more)
+
+### Community 47 - "ActivityService"
+Cohesion: 0.18
+Nodes (5): NewActivity, NewTimer, StateExtras, TimerSelector, ActivityService
 
 ### Community 50 - "WorkerMain.java"
-Cohesion: 0.05
-Nodes (19): Downstream, InventoryActivities, InventoryActivitiesImpl, Order, OrderResult, OrderWorkflow, OrderWorkflowImpl, PaymentActivities (+11 more)
+Cohesion: 0.06
+Nodes (17): Downstream, InventoryActivities, InventoryActivitiesImpl, Order, OrderResult, OrderWorkflow, OrderWorkflowImpl, PaymentActivities (+9 more)
 
 ### Community 51 - "Phase 3 Implementation Plan: sharding, leases, failover"
-Cohesion: 0.09
-Nodes (22): ADRs (each written before its code), Checkpoint B: two servers, routing and discovery, Checkpoint C: failover and the exit criteria, Checkpoint D (optional, only on your approval): Kafka task transfer, CLAUDE.md §1 impact, File structure, Findings that shape the plan, Global Constraints (+14 more)
+Cohesion: 0.07
+Nodes (29): 1. How requests and polls reach the shard owner, 2. What a server does when it loses a shard, 3. SIGSTOP: idle versus mid-transaction, and how each is forced, 4. Renewal that writers cannot block, proved under load, 5. Kafka: value, cost, order, 6. The 500 ms p99 reload target, ADRs (each written before its code), Checkpoint B: two servers, routing and discovery (+21 more)
+
+### Community 52 - "ApiJsonTest"
+Cohesion: 0.24
+Nodes (3): RespondWorkflowTaskFailedRequest, TaskToken, ApiJsonTest
 
 ### Community 55 - "MatchingService"
-Cohesion: 0.27
-Nodes (4): MatchingService, Key, Queue, MatchingServiceTest
+Cohesion: 0.20
+Nodes (5): MatchingService, Key, Queue, Ref, MatchingServiceTest
 
 ### Community 56 - ".mapper"
 Cohesion: 0.14
@@ -278,104 +283,96 @@ Cohesion: 0.27
 Nodes (7): PollActivityTaskResponse, FakeServer, WorkerLoopTest, Order, Payments, PaymentsImpl, Receipt
 
 ### Community 59 - "ReplayRoundsTest"
-Cohesion: 0.16
-Nodes (9): ReplayRoundsTest, ApplicationFailureImpl, Catcher, CatcherImpl, Clocked, ClockedImpl, Steps, Uncaught (+1 more)
+Cohesion: 0.09
+Nodes (13): Checkpoint A: SDK, ScenarioWorkflow, ActivityOptions, ActivityStubFactory, ReplayRoundsTest, ApplicationFailureImpl, Catcher, CatcherImpl (+5 more)
 
-### Community 62 - "WorkflowContext"
-Cohesion: 0.11
-Nodes (5): Checkpoint A: SDK, WorkflowContext, Outcome, WorkflowDefinition, RandomAndSideEffectTest
+### Community 62 - "com.fasterxml.jackson.databind.JsonNode"
+Cohesion: 0.10
+Nodes (7): RecordMarker, JsonValues, NonDeterminismException, WorkflowContext, Outcome, WorkflowReplayer, Round
+
+### Community 64 - "PollTaskRequest"
+Cohesion: 0.30
+Nodes (3): PollTaskRequest, TransferScanner, TransferScannerTest
 
 ### Community 65 - "WorkflowService"
-Cohesion: 0.06
-Nodes (19): 2026-12-29 — Phase 1, checkpoint 2: write path, matching, server loop over HTTP, WorkflowTaskStarted, ActivityTransition, AppendRequest, NewActivity, NewTimer, NewTransferTask, StateChange (+11 more)
-
-### Community 66 - "WorkflowReplayer"
 Cohesion: 0.22
-Nodes (3): NonDeterminismException, WorkflowReplayer, Round
+Nodes (4): NewTransferTask, StateChange, TimerService, WorkflowService
+
+### Community 66 - "WorkflowTaskStarted"
+Cohesion: 0.27
+Nodes (6): ADR-019 — Replay is an event loop over workflow tasks; time and determinism come from the log, 2026-12-29 — Docs: start path, shard lock, timings, phase gaps, 2026-12-29 — Phase 1, checkpoint 2: write path, matching, server loop over HTTP, WorkflowTaskCompleted, WorkflowTaskStarted, AppendEventsTest
 
 ### Community 67 - "LeaseRenewer"
-Cohesion: 0.19
-Nodes (8): LeaseRenewer, LostLease, Reason, RENEW_REJECTED, SELF_FENCE, Renew, Tracked, ShardLease
+Cohesion: 0.18
+Nodes (7): LeaseRenewer, LostLease, Reason, RENEW_REJECTED, SELF_FENCE, Renew, Tracked
 
 ### Community 68 - "HistoryStore"
-Cohesion: 0.14
-Nodes (7): AppendResult, ChangeResult, HistoryStore, TimerTask, TransferTask, ShardContext, StartSql
+Cohesion: 0.15
+Nodes (5): AppendResult, ChangeResult, HistoryStore, TimerTask, TransferTask
 
-### Community 70 - "list"
-Cohesion: 0.08
-Nodes (4): RetryBackoff, ActivityRow, HistoryConflictException, TimerGoneException
+### Community 70 - "WorkflowService.java"
+Cohesion: 0.07
+Nodes (8): RetryBackoff, ActivityConflictException, CommandApplier, Applied, HistoryConflictException, InvalidCommandException, TimerGoneException, ShardNotOwnedException
 
 ### Community 71 - "TaskIdOrderTest"
 Cohesion: 0.16
 Nodes (9): Liveness: why the in-process lock comes first, Starting a workflow, The conditional write, Why (a) takes a lock, ADR-013 — Fence by share-locking the shard row; split acquire from renew; range-prefixed task ids, 2026-12-29 — Phase 1: liveness fix, in-process lock before the fence, ShardLivenessTest, TaskIdOrderTest (+1 more)
 
-### Community 72 - "04 — Build phases"
-Cohesion: 0.11
-Nodes (13): 04 — Build phases, Cut list, Phase 0 — Skeleton and schema (2–3 days), Phase 3 — Sharding, leases, fencing (1 week), Phase 4 — Chaos and deterministic simulation (1 week), Phase 5 — Scale (4–5 days), Phase 6 — AWS and the write-up (4–5 days), 08 — Interview notes (+5 more)
+### Community 72 - "02 — Data model"
+Cohesion: 0.07
+Nodes (20): 02 — Data model, History size limits, Leases, Retention, Task ids, Timing, 04 — Build phases, Cut list (+12 more)
 
 ### Community 73 - "TopologyPollingTest"
-Cohesion: 0.20
-Nodes (6): ErrorResponse, StartWorkflowResponse, TopologyResponse, Owner, TopologyPollingTest, Stub
+Cohesion: 0.17
+Nodes (5): ErrorResponse, PollWorkflowTaskResponse, StartWorkflowResponse, TopologyPollingTest, Stub
 
 ### Community 74 - "RenewUnderLoadTest"
-Cohesion: 0.24
-Nodes (5): 2026-12-30 — Phase 3 checkpoint A: shards and leases inside one process, Failing tests, in the order they are written, RenewUnderLoadTest, Outcome, ShardRouterTest
+Cohesion: 0.26
+Nodes (7): Checkpoint A: shards and leases inside one process (no second server yet), Task A2: Dedicated lease pool and renewal loop with self-fence, Task A3: Shard routing and a multi-shard ShardManager, Task A4: Relinquish, per-shard matching and timers, Task A5: Renewal under load, and Phase 2 on four shards, RenewUnderLoadTest, Outcome
 
-### Community 78 - ".bootstrap"
-Cohesion: 0.20
-Nodes (3): StartWorkflowRequest, ShardBootstrap, OwnerDirectoryTest
-
-### Community 80 - "DbTest"
-Cohesion: 0.18
-Nodes (3): TopologyTest, DbTest, HealthEndpointTest
-
-### Community 83 - "WorkflowTaskFailed"
-Cohesion: 0.12
-Nodes (18): `activity_state` — attempts and the idempotency key, `history_events` — the append-only log, `shards` — lease and fencing, Tables, `timer_tasks`, `transfer_tasks` — the outbox, `workflow_executions` — mutable state, ADR-016 — Transfer task lifecycle: delete at Started, reload at startup (+10 more)
-
-### Community 85 - "05 — Testing strategy"
+### Community 87 - ".scheduleUnlessPending"
 Cohesion: 0.22
-Nodes (8): 05 — Testing strategy, Deterministic simulation harness, Layers, Load test, Replay-compatibility test, The invariants, The split-brain chaos test, What good looks like
-
-### Community 86 - "RenewNotBlockedByWriteTest"
-Cohesion: 0.24
-Nodes (7): Checkpoint A: shards and leases inside one process (no second server yet), Task A1: Lock modes, non-blocking renew (the spike that decides the design), Task A2: Dedicated lease pool and renewal loop with self-fence, Task A3: Shard routing and a multi-shard ShardManager, Task A4: Relinquish, per-shard matching and timers, Task A5: Renewal under load, and Phase 2 on four shards, RenewNotBlockedByWriteTest
-
-### Community 90 - "07 — Progress log"
-Cohesion: 0.14
-Nodes (14): 07 — Progress log, 2026-12-29 — Docs: fencing redesign before Phase 1, 2026-12-29 — Phase 0: skeleton and schema, 2026-12-29 — Phase 1, checkpoint 1: wire DTOs, shard leases, fenced start, 2026-12-29 — Project defined, Log, Phase 0 — Skeleton and schema, Phase 1 — Single-shard core loop (+6 more)
+Nodes (4): ADR-021 — At most one pending workflow task per run, WorkflowTaskStatus, InFlight, WorkflowTaskScheduling
 
 ### Community 91 - ".history"
-Cohesion: 0.24
-Nodes (4): NonDeterminismTest, Flipping, FlippingImpl, Steps
+Cohesion: 0.15
+Nodes (5): WorkflowDefinition, NonDeterminismTest, Flipping, FlippingImpl, Steps
 
-### Community 92 - "Design answers"
-Cohesion: 0.29
-Nodes (7): 1. How requests and polls reach the shard owner, 2. What a server does when it loses a shard, 3. SIGSTOP: idle versus mid-transaction, and how each is forced, 4. Renewal that writers cannot block, proved under load, 5. Kafka: value, cost, order, 6. The 500 ms p99 reload target, Design answers
+### Community 92 - "CLAUDE.md — agent context for this repo"
+Cohesion: 0.18
+Nodes (10): 2. graphify, 2a. graphify notes for this repo, 3. superpowers, 4. Module layout, 5. Conventions, 6. Where things live, 7. Working rules for the agent, 8. Current focus (+2 more)
 
-### Community 93 - "ShardManager"
-Cohesion: 0.13
-Nodes (3): ShardForwarder, ShardManager, ShardStartup
+### Community 93 - "ShardForwarder.java"
+Cohesion: 0.15
+Nodes (3): ShardForwarder, Attempt, ShardStartup
+
+### Community 95 - "ShardManager.java"
+Cohesion: 0.15
+Nodes (3): TopologyResponse, Owner, ConnectionSettingsTest
+
+### Community 96 - "ShardReloadBenchmark"
+Cohesion: 0.27
+Nodes (3): ADR-026 — The transfer scan has no ack level, and reload time is measured around the whole swap, ShardReload, ShardReloadBenchmark
 
 ## Knowledge Gaps
-- **28 isolated node(s):** `RENEW_REJECTED`, `SELF_FENCE`, `SCHEDULE_TO_START`, `START_TO_CLOSE`, `ACTIVITY_TASK_CANCEL_REQUESTED` (+23 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 372 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **28 isolated node(s):** `SCHEDULE_TO_START`, `START_TO_CLOSE`, `ACTIVITY_TASK_CANCEL_REQUESTED`, `ACTIVITY_TASK_CANCELED`, `ACTIVITY_TASK_COMPLETED` (+23 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 371 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **54 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Event` connect `Event` to `WorkflowService`, `03 — Failure modes`, `HistoryStore`, `Command`, `list`, `EventType`, `04 — Build phases`, `02 — Data model`, `Worker.java`, `06 — Decision records`, `Command.java`, `org.junit.jupiter.api.Test`, `.history`, `H`, `WorkflowTaskFailed`, `.mapper`, `07 — Progress log`, `.history`?**
-  _High betweenness centrality (0.060) - this node is a cross-community bridge._
+- **Why does `ShardManager` connect `ShardManager` to `duration`, `ServiceTest`, `ForwardingTest.java`, `javax.sql.DataSource`, `assertequals`, `WorkflowApiTest`, `ShardManagerTest`, `TimerProcessor`, `org.springframework.http.ResponseEntity`, `.acquire`, `ActivityService`, `MatchingService`, `RelinquishTest`, `PollTaskRequest`, `WorkflowService`, `LeaseRenewer`, `HistoryStore`, `WorkflowService.java`, `ForwardingTest`, `.bootstrap`, `FailoverAcquisitionTest`, `RetryAfterCommitTest`, `ShardForwarder.java`, `TransferTaskRecoveryTest`, `ShardManager.java`, `ShardReloadBenchmark`, `DbTestIsolationTest.java`, `TaskIdAllocator`?**
+  _High betweenness centrality (0.055) - this node is a cross-community bridge._
 - **Are the 3 inferred relationships involving `Event` (e.g. with `Phase 0 — Skeleton and schema (2–3 days)` and `2026-12-29 — Phase 0: skeleton and schema`) actually correct?**
   _`Event` has 3 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `RENEW_REJECTED`, `SELF_FENCE`, `SCHEDULE_TO_START` to the rest of the system?**
+- **What connects `SCHEDULE_TO_START`, `START_TO_CLOSE`, `ACTIVITY_TASK_CANCEL_REQUESTED` to the rest of the system?**
   _28 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Event` be split into smaller, more focused modules?**
-  _Cohesion score 0.0707070707070707 - nodes in this community are weakly interconnected._
-- **Why does `ShardManager` connect `ShardManager` to `duration`, `ServiceTest`, `assertequals`, `WorkflowApiTest`, `ShardManagerTest`, `TimerProcessor`, `ShardManager`, `.acquire`, `WorkflowController.java`, `dev.dwe.common.event.Event`, `RelinquishTest`, `WorkflowService`, `LeaseRenewer`, `HistoryStore`, `list`, `ForwardingTest`, `.bootstrap`, `DbTest`, `.stop`, `OwnerDirectory`, `TransferTaskRecoveryTest`, `DbTestIsolationTest.java`?**
-  _High betweenness centrality (0.060) - this node is a cross-community bridge._
-- **Should `03 — Failure modes` be split into smaller, more focused modules?**
-  _Cohesion score 0.14285714285714285 - nodes in this community are weakly interconnected._
-- **Why does `06 — Decision records` connect `06 — Decision records` to `03 — Failure modes`, `org.junit.jupiter.api.Test`, `04 — Build phases`, `02 — Data model`, `TaskIdOrderTest`, `ShardManager`, `WorkflowTaskFailed`?**
-  _High betweenness centrality (0.027) - this node is a cross-community bridge._
+  _Cohesion score 0.06533575317604355 - nodes in this community are weakly interconnected._
+- **Why does `Event` connect `Event` to `WorkflowTaskStarted`, `.now`, `HistoryStore`, `Command`, `EventType`, `DweJson.java`, `02 — Data model`, `org.junit.jupiter.api.Test`, `06 — Decision records`, `WorkerLoopTest.java`, `H`, `.history`, `.mapper`, `assertequals`, `.history`?**
+  _High betweenness centrality (0.047) - this node is a cross-community bridge._
+- **Should `duration` be split into smaller, more focused modules?**
+  _Cohesion score 0.13446969696969696 - nodes in this community are weakly interconnected._
+- **Why does `HistoryStore` connect `HistoryStore` to `ServiceTest`, `ForwardingTest.java`, `javax.sql.DataSource`, `assertequals`, `TimerProcessor`, `ShardManager`, `ActivityService`, `list`, `RelinquishTest`, `PollTaskRequest`, `WorkflowService`, `WorkflowTaskStarted`, `.start`, `WorkflowService.java`, `TaskIdOrderTest`, `RenewUnderLoadTest`, `.bootstrap`, `FailoverAcquisitionTest`, `ActivityStateTest`, `.append`, `RenewNotBlockedByWriteTest`, `.scheduleUnlessPending`, `ShardManager.java`, `ShardReloadBenchmark`?**
+  _High betweenness centrality (0.028) - this node is a cross-community bridge._

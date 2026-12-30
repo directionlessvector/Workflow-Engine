@@ -113,6 +113,54 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 3 checkpoint C: failover, scan, split-brain, reload time
+
+Built:
+- Review fixes first, each red before the change. (1) `DweClient` and `Worker` take several seed addresses; topology reads and `startWorkflow` try the
+  seeds, then every owner seen so far (`WorkerMain --server=a,b`). (2) `ShardForwarder`: the whole forward ends within `dwe.forward.deadline` (5 s) with
+  backoff 100 ms to 1 s; outcomes that prove nothing was processed are retried, ones that may be a commit are not (ADR-024 amendment). `RetryAfterCommitTest`
+  shows a repeated start (same request id), workflow-task complete and fail, and activity complete and fail change nothing.
+- C1 `TransferScanner` (no ack level, ADR-026): re-queues outbox rows older than 2 s that matching does not hold; `MatchingService` tracks queued and being-started tasks.
+- C2 reload timing in `ShardManager.adopt` (`ShardReload`, `shard_reload_ms` in the log, per-phase split); `FailoverAcquisitionTest`.
+- C3 `SplitBrainTest` (exit 1): A frozen with SIGSTOP, self-fence off and no renewals, B takes the shards, A thawed and asked to write: 503 `SHARD_LOST`
+  from the database fence, nothing appended, A's WARN carries `own range_id=<r>, current range_id=<r+1>`, `shards.owner_id` is B's.
+- C4 `FrozenOwnerTest`: a write frozen inside a transaction never lands, the session is ended by `idle_in_transaction_session_timeout` (3 s in the test), and B owns
+  the shard by the lease TTL, not the lock; a thawed owner with renewal on relinquishes the shard on its own and logs it.
+- C5 `FailoverCompletesWorkflowsTest`: SIGKILL each server in turn (including the worker's first seed) with sleeping, retrying, keyed and plain workflows in flight;
+  the survivor finishes all of them, one idempotency key per keyed activity.
+- C6 `ShardReloadBenchmark` (exit 2).
+- Harness: freeze/thaw, per-server args, deferred start, one value per `--flag`, port probing, close on failed startup.
+- Review of the checkpoint diff (a fresh reviewer, read-only) found four things I fixed: stale outbox rows were re-queued by every scan (a stale start now deletes its row,
+  fenced), the being-started mark was a flag (now a count), a stalled response body escaped the 5 s bound (the exchange is now bounded), and activity-complete retry was untested.
+
+Measured (a real run of each; MacBook with Apple M4, 10 cores, 16 GB, macOS 15.5; Docker Desktop VM 10 CPUs and 7.75 GiB; PostgreSQL 16.16 in a Testcontainers container;
+Java 21.0.10):
+- Exit 2, shard reload, 1,000 running executions (400 sleeping, 300 with a workflow task waiting, 200 with an activity waiting, 100 with a retry timer; 500 outbox
+  rows and 700 timer rows, not the 500 the plan estimated), 200 reloads per run, run twice in isolation (the first before I added the check that every reload restores all 500 and 700 entries) and once inside the full suite:
+  p99 3.0 ms, 3.7 ms, 3.5 ms; p50 0.9 to 1.1 ms; max 5.0 to 7.4 ms; the first (cold) reload 5.0 to 7.4 ms. Target p99 < 500 ms: **MET**. Per phase (mean): outbox load 0.4 to
+  0.5 ms, timer load 0.5 to 0.6 ms, rebuild 0.1 ms. Local container, no network: it says nothing about RDS (Phase 6).
+- End-to-end failover (SIGKILL to the survivor finishing the workflows) was not measured as a separate number; the tests bound it by the lease TTL (8 s) and assert completion.
+  `FailoverCompletesWorkflowsTest` took 13 to 36 s per case, which includes the workflows' own timers and retries.
+- Verification: `./gradlew clean test` 429 tests, 0 failures (common 87, server 241, sdk 84, examples 17); then the examples module five times in a row, 5 of 5 green.
+- Each new test was broken once and seen red: fence compare removed (split brain), idle timeout above the TTL (frozen write), lost lease ignored (thaw with renewal), timers not
+  reloaded (failover; both victims), matching or timers not reloaded (reload tests), scan dedupe, being-started skip and age filter removed (scanner), no backoff / no
+  deadline / ambiguous retry (forwarder), request-id lookup, in-flight check and attempt check removed (retry-after-commit).
+
+Broken / in flight:
+- A flake, found and root-caused, not retried away: after the review fixes the failover test failed in 3 of 5 runs on "order history is exactly the failure-free one". The captured
+  history differed by one `WorkflowTaskTimedOut`: a workflow task in flight on the killed server loses its answer, times out and is redelivered, which is correct. How many orders are
+  mid-flight at the kill depends on timing. The test now accepts that one event and nothing else. The same assertion had passed in several earlier cases, so that was luck, not a guarantee.
+- Mutation survivors, said plainly: with `ActivityService.requireAttempt` disabled the repeated activity fail is still refused (the row-conditional write in `endAttempt`
+  rejects it), so that check is covered by two layers and the test cannot tell them apart.
+- The harness picked a port VS Code's helper already listened on (the wildcard bind succeeds on macOS), which looked like a server that never became healthy. That may or may not be
+  the cause of the checkpoint A health flake; it is the only explanation found, and no run of the many since has repeated that failure.
+- Not done: Kafka (checkpoint D, not started); the forwarder does not bound `directory.ownerOf` (a database read) by the deadline; `DweClient` always tries its own base first, so a dead first seed
+  costs a refused connection per call (a hung host would cost the request timeout); the scan query has no LIMIT; exit 3 in its scan form is covered by C1 and C5, not by a broker-kill test.
+- Commits after `9b448ff` are not pushed.
+
+Next:
+- Your review of checkpoint C; then decide whether to build D (Kafka, ADR-027) or amend exit 3 to its scan form by ADR.
+
 ## 2026-12-30 — Phase 3 checkpoint B: two servers, routing and discovery
 
 Built (commits `eb7ce42`, `0844299`, `13f6c19`, `9852b29`, `ccba255` and the B4 commit):

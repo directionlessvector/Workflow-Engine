@@ -173,7 +173,9 @@ allowed to expire before the next worker starts; that wait is a precondition, ne
 fence with a `FOR UPDATE` acquire (ADR-023), a renewal loop with the self-fence, FNV-1a routing over a fixed shard
 count and fair share (ADR-022), relinquishing a lost shard (ADR-025), and the Phase 2 end-to-end tests on four shards.
 Checkpoint B is built too: two servers over one database, forwarding to the shard owner, worker polling by topology (ADR-024),
-and `Phase2ExitTest` exits 1 to 6 on a two-server cluster. No exit criterion below is met yet: they need failover (checkpoint C).
+and `Phase2ExitTest` exits 1 to 6 on a two-server cluster. Checkpoint C is built: failover, the transfer scan (ADR-026), the split-brain test, frozen-owner tests,
+kill-each-server tests, and the reload benchmark. Exit 1 is met (`SplitBrainTest`, `FrozenOwnerTest`) and exit 2 is met on the developer machine (p99 3.0 to 3.7 ms over 200 reloads of 1,000
+executions; see `07-progress.md`). Exit 3 is covered in its scan form (`TransferScannerTest`, `FailoverCompletesWorkflowsTest`); the Kafka broker-kill test waits on checkpoint D.
 
 **Exit criteria.**
 1. **The split-brain test.** `SIGSTOP` the shard owner, let a second process acquire
