@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Plants one engine bug, searches seeds for the first one a checker catches, and restores the file.
+
+    python3 dwe-sim/tools/plant.py <name> [--seeds 1-40] [--workflows 100] [--servers 2] [--shards 3]
+    python3 dwe-sim/tools/plant.py --list
+
+S1 plants by editing source for the length of the run. S3 turns the catching seeds into regression tests with a
+test-only switch. The edit is always undone, including on Ctrl-C.
+"""
+import re, subprocess, sys
+
+S = "dwe-server/src/main/java/dev/dwe/server/"
+MUTATIONS = {
+    # name: (file, [(old, new), ...], rules or None, what it breaks)
+    "late-answer-applied": (S + "service/WorkflowService.java", [
+        ("if (state.state() != ExecutionState.RUNNING || !status.pending() || !status.started()\n                || status.scheduledEventId() != token.scheduledEventId()) {",
+         "if (false) {"),
+        ("if (token.attempt() != state.wtFailures() + 1) {", "if (false) {"),
+    ], ["I1"], "a stale or repeated workflow-task answer is applied instead of refused (invariant 5/6 guards removed)"),
+    "timer-fired-without-start": (S + "service/WorkflowService.java", [
+        ("new Event.TimerFired(next, now, ((Event.TimerStarted) started).timerId())", 'new Event.TimerFired(next, now, "bogus")'),
+    ], ["I3"], "a TimerFired names a timer that was never started"),
+    "workflow-task-row-skipped": (S + "service/WorkflowTaskScheduling.java", [
+        ("tasks.add(new NewTransferTask(TransferTask.WORKFLOW, id, state.taskQueue()));", "// planted: no outbox row"),
+    ], ["I4"], "a WorkflowTaskScheduled event with no outbox row (invariant 3)"),
+    "running-index-dropped": ("dwe-server/src/main/resources/db/migration/V1__initial_schema.sql", [
+        ("CREATE UNIQUE INDEX ux_exec_running\n    ON workflow_executions (shard_id, workflow_id)\n WHERE state = 0;", "-- planted: no ux_exec_running"),
+    ], ["I7"], "nothing refuses a second RUNNING run of one workflow id"),
+    "activity-row-skipped": (S + "history/CommandApplier.java", [
+        ("tasks.add(new NewTransferTask(TransferTask.ACTIVITY, eventId, queue));", "// planted: no outbox row"),
+    ], None, "an ActivityTaskScheduled event with no outbox row (invariant 3)"),
+}
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] == "--list":
+        for k, v in MUTATIONS.items():
+            print(f"{k}: {v[3]}")
+        return
+    name = a[0]
+    opts = {"seeds": "1-40", "workflows": "100", "servers": "2", "shards": "3", "rules": ""}
+    for i in range(1, len(a) - 1, 2):
+        opts[a[i].lstrip("-")] = a[i + 1]
+    path, edits, rules, _ = MUTATIONS[name]
+    original = open(path).read()
+    patched = original
+    for old, new in edits:
+        assert patched.count(old) == 1, f"{name}: expected one match for {old[:60]!r}, found {patched.count(old)}"
+        patched = patched.replace(old, new)
+    args = f"--seeds {opts['seeds']} --workflows {opts['workflows']} --servers {opts['servers']} --shards {opts['shards']} --stop-at-first true"
+    if opts["rules"]:
+        rules = opts["rules"].split(",")  # one checker alone: which checker sees this bug?
+    if rules:
+        args += " --rules " + ",".join(rules)
+    try:
+        open(path, "w").write(patched)
+        r = subprocess.run(["./gradlew", ":dwe-sim:sim", f"--args={args}", "--no-daemon", "-q"], capture_output=True, text=True)
+    finally:
+        open(path, "w").write(original)
+    out = r.stdout
+    caught = re.search(r"seed=(\d+) .*FAILED", out)
+    print(f"{name}: " + (f"caught by seed {caught.group(1)}" if caught else "NOT CAUGHT in " + opts["seeds"]))
+    for line in out.splitlines():
+        if re.match(r"  (I\d|O1|SIM)", line):
+            print(line[:300])
+            shown = locals().get("shown", 0) + 1
+            if shown >= 3:
+                break
+    print(out.splitlines()[-2] if len(out.splitlines()) > 1 else out)
+
+
+if __name__ == "__main__":
+    main()

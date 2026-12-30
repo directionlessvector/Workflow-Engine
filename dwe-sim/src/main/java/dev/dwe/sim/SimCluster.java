@@ -92,14 +92,18 @@ public final class SimCluster implements AutoCloseable {
 
     private final List<Server> servers = new ArrayList<>();
     private final DataSource dataSource;
+    private final Options options;
+    private SeededIds seededIds;
 
-    private SimCluster(DataSource dataSource) {
+    private SimCluster(DataSource dataSource, Options options) {
         this.dataSource = dataSource;
+        this.options = options;
     }
 
     public static SimCluster start(Options options) {
         var pg = SimDatabase.get();
-        IdSource ids = options.idsOverride() != null ? options.idsOverride() : new SeededIds(options.seed());
+        SeededIds seeded = options.idsOverride() == null ? new SeededIds(options.seed()) : null;
+        IdSource ids = seeded != null ? seeded : options.idsOverride();
         SimCluster cluster = null;
         try {
             for (int i = 0; i < options.servers(); i++) {
@@ -116,13 +120,15 @@ public final class SimCluster implements AutoCloseable {
                         })
                         .run(args(properties(pg, options, i)));
                 if (cluster == null) {
-                    cluster = new SimCluster(ctx.getBean(DataSource.class));
+                    cluster = new SimCluster(ctx.getBean(DataSource.class), options);
+                    cluster.seededIds = seeded;
                     new JdbcTemplate(cluster.dataSource).execute(SimDatabase.RESET);
                 }
                 Server server = new Server(ctx, virtual, ticker);
                 cluster.servers.add(server);
                 server.shards().start();
             }
+            cluster.settle();
             return cluster;
         } catch (RuntimeException e) {
             if (cluster != null) {
@@ -158,6 +164,54 @@ public final class SimCluster implements AutoCloseable {
     /** Command-line arguments, not default properties: application.yml must not override them. */
     private static String[] args(Map<String, Object> properties) {
         return properties.entrySet().stream().map(e -> "--" + e.getKey() + "=" + e.getValue()).toArray(String[]::new);
+    }
+
+    public int serverCount() {
+        return servers.size();
+    }
+
+    public int shardCount() {
+        return options.shards();
+    }
+
+    /** Moves every server's clock and nanos together (no skew). */
+    public void advanceAll(java.time.Duration d) {
+        servers.forEach(s -> s.advance(d));
+    }
+
+    /**
+     * After start-up each server holds only its fair share. Moves virtual nanos past the fair-share window and runs
+     * acquire passes until every shard has an owner. Driver-controlled: no real time passes (ADR-028).
+     */
+    public void settle() {
+        for (int round = 0; round < 20; round++) {
+            java.util.Set<Integer> held = new java.util.HashSet<>();
+            servers.forEach(s -> held.addAll(s.shards().ownedShardIds()));
+            if (held.size() == options.shards()) {
+                return;
+            }
+            advanceAll(java.time.Duration.ofSeconds(31));
+            servers.forEach(s -> s.shards().acquirePass());
+        }
+        throw new IllegalStateException("shards were not all acquired after settling");
+    }
+
+    /**
+     * Back to a fresh database and fresh virtual time, with ids restarted from {@code seed}. Cheaper than a new Spring
+     * context per seed; {@code SeedReproducesTest} proves a reset cluster behaves like a new one.
+     */
+    public void reset(long seed) {
+        servers.forEach(s -> s.shards().stop());
+        new JdbcTemplate(dataSource).execute(SimDatabase.RESET);
+        if (seededIds != null) {
+            seededIds.reseed(seed);
+        }
+        servers.forEach(s -> {
+            s.clock.reset();
+            s.ticker.reset();
+        });
+        servers.forEach(s -> s.shards().start());
+        settle();
     }
 
     public Server server(int index) {

@@ -12,6 +12,10 @@ public final class VirtualTicker implements Ticker {
         nanos += d.toNanos();
     }
 
+    public void reset() {
+        nanos = 1_000_000_000L;
+    }
+
     @Override
     public long nanos() {
         return nanos;

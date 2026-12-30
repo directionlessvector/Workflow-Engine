@@ -1,0 +1,409 @@
+package dev.dwe.sim;
+
+import com.fasterxml.jackson.databind.node.TextNode;
+import dev.dwe.common.Failure;
+import dev.dwe.common.api.PollActivityTaskResponse;
+import dev.dwe.common.api.PollTaskRequest;
+import dev.dwe.common.api.PollWorkflowTaskResponse;
+import dev.dwe.common.api.RespondActivityTaskCompletedRequest;
+import dev.dwe.common.api.RespondActivityTaskFailedRequest;
+import dev.dwe.common.api.RespondWorkflowTaskCompletedRequest;
+import dev.dwe.common.api.StartWorkflowRequest;
+import dev.dwe.common.api.TaskToken;
+import dev.dwe.common.command.Command;
+import dev.dwe.common.json.DweJson;
+import dev.dwe.sdk.internal.WorkflowDefinition;
+import dev.dwe.sdk.internal.WorkflowReplayer;
+import dev.dwe.server.history.AlreadyRunningException;
+import dev.dwe.sim.check.Expected;
+import dev.dwe.sim.check.Invariants;
+import dev.dwe.sim.check.Snapshot;
+import dev.dwe.sim.check.Violation;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+
+/**
+ * The seeded loop (ADR-028). One thread, one random number generator: every iteration picks one step, and the
+ * sequence of engine calls is a pure function of the seed. Polling and answering are separate steps, for workflow
+ * and activity tasks, so a polled task stays in flight, held by its worker, while other workers poll, timers fire,
+ * the scan runs and the clock advances. An answer may arrive after the task's timeout, or never.
+ */
+public final class Driver {
+
+    /** {@code rules} limits which rules are reported (null = all); used to show one check catching a bug alone. */
+    public record Options(long seed, int workflows, boolean keepTrace, Set<String> rules) {
+
+        public Options(long seed, int workflows) {
+            this(seed, workflows, false, null);
+        }
+
+        public Options withTrace() {
+            return new Options(seed, workflows, true, rules);
+        }
+
+        public Options onlyRules(String... names) {
+            return new Options(seed, workflows, keepTrace, Set.of(names));
+        }
+    }
+
+    public record Verdict(long seed, int workflows, String fingerprint, String traceHash, List<Violation> violations,
+            Map<String, Integer> ops, Map<String, Integer> rejected, int steps, int runs, int completed, int failed,
+            boolean quiescent, long millis, Map<String, Long> opMillis, List<String> trace, List<String> traceTail) {}
+
+    /** A slow worker answers only after the task's timeout, so its answer is late: refused as stale, or applied to a task already redelivered. */
+    private record WtHandle(TaskToken token, List<Command> commands, java.time.Instant deadline, boolean slow) {}
+
+    private record ActHandle(TaskToken token, int index, Plan.Behavior behavior, java.time.Instant deadline) {}
+
+    private static final Duration WORKFLOW_TASK_TIMEOUT = Duration.ofSeconds(10); // dwe.workflow-task.timeout default
+    private static final int SLOW_WORKER_PERCENT = 12;
+    private static final PollTaskRequest POLL = new PollTaskRequest(SimWorkflow.TASK_QUEUE, "sim-worker");
+    private static final Duration[] ADVANCES = {
+        Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(3), Duration.ofSeconds(10),
+        Duration.ofSeconds(20), Duration.ofSeconds(60)
+    };
+
+    private final SimCluster cluster;
+    private final Options options;
+    private final Random rnd;
+    private final Random planRnd;
+    private final WorkflowDefinition definition = WorkflowDefinition.of(SimWorkflow.class, SimWorkflowImpl::new);
+
+    private final Map<UUID, Plan> plans = new HashMap<>();
+    private final Map<UUID, Expected> expected = new LinkedHashMap<>();
+    private final List<String> workflowIds = new ArrayList<>();
+    private final List<WtHandle> workflowTasks = new ArrayList<>();
+    private final List<ActHandle> activityTasks = new ArrayList<>();
+    private final Map<String, Integer> ops = new TreeMap<>();
+    private final Map<String, Integer> rejected = new TreeMap<>();
+    private final List<Violation> violations = new ArrayList<>();
+    private final MessageDigest traceDigest = sha256();
+    private final List<String> trace = new ArrayList<>();
+    private final Deque<String> tail = new ArrayDeque<>();
+    private final Map<String, Long> opNanos = new TreeMap<>();
+    private String lastOp = "";
+    private int started;
+    private int duplicates;
+    private int steps;
+
+    private Driver(SimCluster cluster, Options options) {
+        this.cluster = cluster;
+        this.options = options;
+        this.rnd = new Random(options.seed() * 31 + 7);
+        this.planRnd = new Random(options.seed() * 17 + 3);
+    }
+
+    public static Verdict run(SimCluster cluster, Options options) {
+        cluster.reset(options.seed());
+        return new Driver(cluster, options).loop();
+    }
+
+    // ----------------------------------------------------------------------------------- the loop
+
+    private Verdict loop() {
+        long begin = System.nanoTime();
+        int cap = 400 * options.workflows() + 5_000;
+        boolean quiescent = false;
+        while (steps < cap) {
+            if (started == options.workflows() && steps % 20 == 0 && runningCount() == 0) {
+                quiescent = true;
+                break;
+            }
+            long t0 = System.nanoTime();
+            step();
+            opNanos.merge(lastOp, System.nanoTime() - t0, Long::sum);
+            steps++;
+            if (steps % 50 == 0) {
+                violations.addAll(Invariants.singleLiveRun(liveRuns()));
+            }
+        }
+        Snapshot snapshot = Snapshot.load(cluster.dataSource());
+        List<Violation> all = new ArrayList<>(violations);
+        all.addAll(Invariants.all(snapshot, expected));
+        if (options.rules() != null) {
+            all.removeIf(v -> !options.rules().contains(v.rule()));
+        }
+        int completed = 0;
+        int failed = 0;
+        for (Snapshot.RunRow r : snapshot.runs()) {
+            if (r.state() == 1) {
+                completed++;
+            } else if (r.state() == 2) {
+                failed++;
+            }
+        }
+        String fingerprint = Fingerprint.of(cluster.dataSource());
+        return new Verdict(options.seed(), options.workflows(), fingerprint, HexFormat.of().formatHex(traceDigest.digest()),
+                dedupe(all), ops, rejected, steps, expected.size(), completed, failed, quiescent, (System.nanoTime() - begin) / 1_000_000, opMillis(),
+                options.keepTrace() ? trace : List.of(), List.copyOf(tail));
+    }
+
+    /** The same I7 violation sampled many times is one finding. */
+    private static List<Violation> dedupe(List<Violation> v) {
+        return new ArrayList<>(new LinkedHashMap<String, Violation>() {
+            {
+                v.forEach(x -> putIfAbsent(x.rule() + "|" + x.workflowId() + "|" + x.detail(), x));
+            }
+        }.values());
+    }
+
+    private void step() {
+        int startW = started < options.workflows() ? 12 : 0;
+        int answerWt = workflowTasks.isEmpty() ? 0 : 14;
+        int answerAct = activityTasks.isEmpty() ? 0 : 12;
+        int dup = started == 0 || duplicates >= Math.max(2, options.workflows() / 10) ? 0 : 2; // restarts spawn runs: bounded
+        int total = startW + 14 + answerWt + 12 + answerAct + 8 + 8 + 2 + dup;
+        int x = rnd.nextInt(total);
+        try {
+            if ((x -= startW) < 0) {
+                start();
+            } else if ((x -= 14) < 0) {
+                pollWorkflowTask();
+            } else if ((x -= answerWt) < 0) {
+                answerWorkflowTask();
+            } else if ((x -= 12) < 0) {
+                pollActivityTask();
+            } else if ((x -= answerAct) < 0) {
+                answerActivityTask();
+            } else if ((x -= 8) < 0) {
+                advance();
+            } else if ((x -= 8) < 0) {
+                fireTimers();
+            } else if ((x -= 2) < 0) {
+                scan();
+            } else {
+                duplicateStart();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ----------------------------------------------------------------------------------- steps
+
+    private void start() {
+        String id = "wf-" + started;
+        Plan plan = Plan.generate(planRnd);
+        started++;
+        workflowIds.add(id);
+        try {
+            var response = cluster.ownerOf(id).workflows().start(new StartWorkflowRequest(
+                    id, SimWorkflow.TYPE, SimWorkflow.TASK_QUEUE, DweJson.mapper().valueToTree(plan.input()), null, null));
+            plans.put(response.runId(), plan);
+            expected.put(response.runId(), plan.expected());
+            log("START", id + " run=" + response.runId());
+        } catch (RuntimeException e) {
+            violations.add(new Violation("SIM", id, null, "start threw " + e));
+            log("START", id + " threw " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void pollWorkflowTask() throws InterruptedException {
+        var server = cluster.server(rnd.nextInt(cluster.serverCount()));
+        Optional<PollWorkflowTaskResponse> polled = server.workflows().pollWorkflowTask(POLL);
+        if (polled.isEmpty()) {
+            log("POLL_WT", "empty");
+            return;
+        }
+        PollWorkflowTaskResponse task = polled.get();
+        TaskToken token = task.taskToken();
+        try {
+            List<Command> commands = WorkflowReplayer.replay(definition, token.runId(), task.history());
+            boolean slow = rnd.nextInt(100) < SLOW_WORKER_PERCENT;
+            workflowTasks.add(new WtHandle(token, commands, cluster.server(0).clock().instant().plus(WORKFLOW_TASK_TIMEOUT), slow));
+            log("POLL_WT", "-> " + describe(token) + " commands=" + commands.size());
+        } catch (RuntimeException e) {
+            violations.add(new Violation("SIM", token.workflowId(), token.runId(), "the sim worker could not replay: " + e));
+            log("POLL_WT", "-> " + describe(token) + " replay threw");
+        }
+    }
+
+    private void answerWorkflowTask() {
+        java.time.Instant now = cluster.server(0).clock().instant();
+        List<WtHandle> eligible = workflowTasks.stream().filter(t -> !t.slow() || now.isAfter(t.deadline())).toList();
+        if (eligible.isEmpty()) {
+            log("ANSWER_WT", "none eligible: only slow workers hold tasks");
+            return;
+        }
+        WtHandle h = eligible.get(rnd.nextInt(eligible.size()));
+        workflowTasks.remove(h);
+        try {
+            cluster.ownerOf(h.token().workflowId()).workflows()
+                    .completeWorkflowTask(new RespondWorkflowTaskCompletedRequest(h.token(), h.commands()));
+            log("ANSWER_WT", describe(h.token()) + " accepted");
+        } catch (RuntimeException e) {
+            rejected.merge("workflow-task:" + e.getClass().getSimpleName(), 1, Integer::sum);
+            log("ANSWER_WT", describe(h.token()) + " rejected " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void pollActivityTask() throws InterruptedException {
+        var server = cluster.server(rnd.nextInt(cluster.serverCount()));
+        Optional<PollActivityTaskResponse> polled = server.workflows().pollActivityTask(POLL);
+        if (polled.isEmpty()) {
+            log("POLL_ACT", "empty");
+            return;
+        }
+        PollActivityTaskResponse task = polled.get();
+        TaskToken token = task.taskToken();
+        Plan plan = plans.get(token.runId());
+        int index = task.input().asInt();
+        Plan.Behavior behavior = plan == null ? Plan.Behavior.OK : plan.behavior(index, task.attempt());
+        if (behavior == Plan.Behavior.HANG) {
+            log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " HANG (never answered)");
+            return;
+        }
+        java.time.Instant polledAt = cluster.server(0).clock().instant();
+        activityTasks.add(new ActHandle(token, index, behavior, polledAt.plusSeconds(plan == null ? 10 : plan.steps().get(index).startToCloseSeconds())));
+        log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " " + behavior);
+    }
+
+    private void answerActivityTask() {
+        ActHandle h = activityTasks.remove(rnd.nextInt(activityTasks.size()));
+        var workflows = cluster.ownerOf(h.token().workflowId()).workflows();
+        try {
+            if (h.behavior() == Plan.Behavior.OK) {
+                workflows.completeActivityTask(new RespondActivityTaskCompletedRequest(h.token(), TextNode.valueOf("r" + h.index())));
+            } else {
+                workflows.failActivityTask(new RespondActivityTaskFailedRequest(h.token(), new Failure("SimFailure", "planned", "")));
+            }
+            log("ANSWER_ACT", describe(h.token()) + " " + h.behavior() + " accepted");
+        } catch (RuntimeException e) {
+            rejected.merge("activity:" + e.getClass().getSimpleName(), 1, Integer::sum);
+            log("ANSWER_ACT", describe(h.token()) + " rejected " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void advance() {
+        Duration d = ADVANCES[rnd.nextInt(ADVANCES.length)];
+        // An answer that arrives after its start-to-close timeout is rightly rejected and costs an attempt, which the
+        // plan cannot predict. So the clock never passes the deadline of an activity task the worker means to answer:
+        // only a planned HANG times out. A slow workflow-task worker (about 12%) answers only after the timeout; that answer is refused as stale and the task is redelivered.
+        java.time.Instant now = cluster.server(0).clock().instant();
+        for (ActHandle h : activityTasks) {
+            Duration room = Duration.between(now, h.deadline()).minusMillis(1);
+            if (room.compareTo(d) < 0) {
+                d = room;
+            }
+        }
+        for (WtHandle h : workflowTasks) {
+            if (!h.slow()) {
+                Duration room = Duration.between(now, h.deadline()).minusMillis(1);
+                if (room.compareTo(d) < 0) {
+                    d = room;
+                }
+            }
+        }
+        if (d.compareTo(Duration.ofMillis(1)) < 0) {
+            log("ADVANCE", "blocked by an in-flight task");
+            return;
+        }
+        cluster.advanceAll(d);
+        log("ADVANCE", d.toString());
+    }
+
+    private void fireTimers() {
+        for (int i = 0; i < cluster.serverCount(); i++) {
+            cluster.server(i).timers().runDue();
+        }
+        log("FIRE", "all servers");
+    }
+
+    private void scan() {
+        int queued = 0;
+        for (int i = 0; i < cluster.serverCount(); i++) {
+            queued += cluster.server(i).scanner().scanOnce();
+        }
+        log("SCAN", "requeued=" + queued);
+    }
+
+    /** Starting a workflow id that is RUNNING must be refused; once its run is closed the id may be started again. */
+    private void duplicateStart() {
+        duplicates++;
+        String id = workflowIds.get(rnd.nextInt(workflowIds.size()));
+        boolean running = Boolean.TRUE.equals(new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM workflow_executions WHERE workflow_id = ? AND state = 0)", Boolean.class, id));
+        Plan plan = Plan.generate(planRnd);
+        try {
+            var response = cluster.ownerOf(id).workflows().start(new StartWorkflowRequest(
+                    id, SimWorkflow.TYPE, SimWorkflow.TASK_QUEUE, DweJson.mapper().valueToTree(plan.input()), null, null));
+            if (running) {
+                violations.add(new Violation("I7", id, response.runId(), "a second start of a RUNNING workflow id was accepted"));
+            } else {
+                plans.put(response.runId(), plan);
+                expected.put(response.runId(), plan.expected());
+            }
+            log("DUP_START", id + " accepted run=" + response.runId());
+        } catch (AlreadyRunningException e) {
+            if (!running) {
+                violations.add(new Violation("SIM", id, null, "start refused as already running, but no run is RUNNING"));
+            }
+            log("DUP_START", id + " refused");
+        } catch (RuntimeException e) {
+            violations.add(new Violation("SIM", id, null, "duplicate start threw " + e));
+            log("DUP_START", id + " threw " + e.getClass().getSimpleName());
+        }
+    }
+
+    // ----------------------------------------------------------------------------------- helpers
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private int runningCount() {
+        Integer n = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource())
+                .queryForObject("SELECT count(*) FROM workflow_executions WHERE state = 0", Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    private Snapshot liveRuns() {
+        var runs = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).query(
+                "SELECT shard_id, workflow_id, run_id, state FROM workflow_executions WHERE state = 0",
+                (rs, i) -> new Snapshot.RunRow(rs.getInt(1), rs.getString(2), rs.getObject(3, UUID.class), rs.getInt(4)));
+        return new Snapshot(runs, Map.of(), List.of(), List.of());
+    }
+
+    private static String describe(TaskToken t) {
+        return t.workflowId() + "/" + t.runId().toString().substring(0, 8) + "@" + t.scheduledEventId() + "#" + t.attempt();
+    }
+
+    private Map<String, Long> opMillis() {
+        Map<String, Long> m = new TreeMap<>();
+        opNanos.forEach((k, v) -> m.put(k, v / 1_000_000));
+        return m;
+    }
+
+    private void log(String op, String detail) {
+        lastOp = op;
+        ops.merge(op, 1, Integer::sum);
+        String line = steps + " " + op + " " + detail;
+        traceDigest.update(line.getBytes(StandardCharsets.UTF_8));
+        if (options.keepTrace()) {
+            trace.add(line);
+        }
+        tail.addLast(line);
+        if (tail.size() > 60) {
+            tail.removeFirst();
+        }
+    }
+}

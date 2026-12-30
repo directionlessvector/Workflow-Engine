@@ -1,0 +1,292 @@
+package dev.dwe.sim.check;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import dev.dwe.common.event.Event;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * The invariants of docs/05-testing.md as pure functions of a {@link Snapshot}. Each returns the violations it
+ * found; none throws on a bad database. Rules: I1 terminal-once, I3 well-formed history, I4 no lost workflow,
+ * I6 monotonic time, I7 single live run, and O1, the outcome the seeded plan predicts.
+ */
+public final class Invariants {
+
+    // transfer_tasks.kind and timer_tasks.kind, V1__initial_schema.sql
+    static final int WORKFLOW_TRANSFER = 0, ACTIVITY_TRANSFER = 1;
+    static final int USER_TIMER = 0, ACTIVITY_SCHEDULE_TO_START = 1, ACTIVITY_START_TO_CLOSE = 2, ACTIVITY_RETRY = 3,
+            WORKFLOW_TASK_TIMEOUT = 4;
+
+    private Invariants() {}
+
+    public static List<Violation> all(Snapshot s, Map<UUID, Expected> expected) {
+        List<Violation> v = new ArrayList<>();
+        v.addAll(terminalOnce(s));
+        v.addAll(terminalAtQuiescence(s));
+        v.addAll(wellFormed(s));
+        v.addAll(noLostWorkflow(s));
+        v.addAll(monotonicTime(s));
+        v.addAll(singleLiveRun(s));
+        v.addAll(outcomes(s, expected));
+        return v;
+    }
+
+    // ------------------------------------------------------------------ I1
+
+    /** A closed row has exactly one terminal event; a RUNNING row has none. Valid at any instant. */
+    public static List<Violation> terminalOnce(Snapshot s) {
+        List<Violation> v = new ArrayList<>();
+        for (Snapshot.RunRow r : s.runs()) {
+            long terminals = s.eventsOf(r.runId()).stream().filter(Event::isTerminal).count();
+            if (r.state() == Snapshot.RUNNING && terminals > 0) {
+                v.add(new Violation("I1", r.workflowId(), r.runId(), "row is RUNNING but history has " + terminals + " terminal event(s)"));
+            } else if (r.state() != Snapshot.RUNNING && terminals == 0) {
+                v.add(new Violation("I1", r.workflowId(), r.runId(), "row is closed (state " + r.state() + ") but history has no terminal event"));
+            } else if (terminals > 1) {
+                v.add(new Violation("I1", r.workflowId(), r.runId(), terminals + " terminal events"));
+            }
+        }
+        return v;
+    }
+
+    /** Only after the run has been left to settle: nothing may still be RUNNING. Never zero terminal events. */
+    public static List<Violation> terminalAtQuiescence(Snapshot s) {
+        return s.runs().stream()
+                .filter(r -> r.state() == Snapshot.RUNNING)
+                .map(r -> new Violation("I1", r.workflowId(), r.runId(), "still RUNNING at quiescence: never reached a terminal event"))
+                .toList();
+    }
+
+    // ------------------------------------------------------------------ I3
+
+    public static List<Violation> wellFormed(Snapshot s) {
+        List<Violation> v = new ArrayList<>();
+        for (Snapshot.RunRow r : s.runs()) {
+            List<Event> events = s.eventsOf(r.runId());
+            Set<Long> activityScheduled = new HashSet<>();
+            Set<Long> wtScheduled = new HashSet<>();
+            Set<String> timersStarted = new HashSet<>();
+            boolean closed = false;
+            int startedCount = 0;
+            for (int i = 0; i < events.size(); i++) {
+                Event e = events.get(i);
+                String name = e.getClass().getSimpleName();
+                if (e.eventId() != i + 1) {
+                    v.add(violation(r, "event ids are not dense from 1: position " + (i + 1) + " holds event " + e.eventId()));
+                    break;
+                }
+                if (closed) {
+                    v.add(violation(r, "event " + e.eventId() + " (" + name + ") after the terminal event"));
+                }
+                if (e instanceof Event.WorkflowExecutionStarted) {
+                    startedCount++;
+                    if (i != 0) {
+                        v.add(violation(r, "WorkflowExecutionStarted is event " + e.eventId() + ", not event 1"));
+                    }
+                }
+                if (e instanceof Event.WorkflowTaskScheduled) {
+                    wtScheduled.add(e.eventId());
+                } else if (e instanceof Event.WorkflowTaskStarted x && !wtScheduled.contains(x.scheduledEventId())) {
+                    v.add(violation(r, "WorkflowTaskStarted refers to scheduled_event_id " + x.scheduledEventId() + " that was never scheduled"));
+                } else if (e instanceof Event.WorkflowTaskCompleted x && !wtScheduled.contains(x.scheduledEventId())) {
+                    v.add(violation(r, "WorkflowTaskCompleted refers to scheduled_event_id " + x.scheduledEventId() + " that was never scheduled"));
+                }
+                if (e instanceof Event.ActivityTaskScheduled) {
+                    activityScheduled.add(e.eventId());
+                }
+                Long closes = e instanceof Event.ActivityTaskCompleted x ? x.scheduledEventId()
+                        : e instanceof Event.ActivityTaskFailed x ? x.scheduledEventId()
+                        : e instanceof Event.ActivityTaskTimedOut x ? x.scheduledEventId()
+                        : e instanceof Event.ActivityTaskStarted x ? x.scheduledEventId() : null;
+                if (closes != null && !activityScheduled.contains(closes)) {
+                    v.add(violation(r, name + " has no preceding ActivityTaskScheduled with scheduled_event_id " + closes));
+                }
+                if (e instanceof Event.TimerStarted x) {
+                    timersStarted.add(x.timerId());
+                } else if (e instanceof Event.TimerFired x && !timersStarted.contains(x.timerId())) {
+                    v.add(violation(r, "TimerFired for timer " + x.timerId() + " has no preceding TimerStarted"));
+                }
+                if (Event.isTerminal(e)) {
+                    closed = true;
+                }
+            }
+            if (!events.isEmpty() && startedCount != 1) {
+                v.add(violation(r, "history has " + startedCount + " WorkflowExecutionStarted events, expected exactly 1"));
+            }
+        }
+        return v;
+    }
+
+    private static Violation violation(Snapshot.RunRow r, String detail) {
+        return new Violation("I3", r.workflowId(), r.runId(), detail);
+    }
+
+    // ------------------------------------------------------------------ I4
+
+    /**
+     * A RUNNING run needs something that will actually move it. A scheduled event in history does not count; only
+     * durable work does: a transfer row for a task nobody has started, or a timer row (a timeout, a retry, a user timer).
+     * Memory does not count either: a task only in a queue is lost if its process dies.
+     */
+    public static List<Violation> noLostWorkflow(Snapshot s) {
+        List<Violation> v = new ArrayList<>();
+        for (Snapshot.RunRow r : s.runs()) {
+            if (r.state() != Snapshot.RUNNING) {
+                continue;
+            }
+            List<Event> events = s.eventsOf(r.runId());
+            List<Snapshot.TransferRow> transfers = s.transfers().stream().filter(t -> t.runId().equals(r.runId())).toList();
+            List<Snapshot.TimerRow> timers = s.timers().stream().filter(t -> t.runId().equals(r.runId())).toList();
+            boolean anyTimer = false;
+            boolean inFlight = false;
+
+            // the latest workflow task
+            Event.WorkflowTaskScheduled wt = null;
+            for (Event e : events) {
+                if (e instanceof Event.WorkflowTaskScheduled x) {
+                    wt = x;
+                }
+            }
+            if (wt != null) {
+                final long wtId = wt.eventId();
+                boolean completed = events.stream().anyMatch(e -> e instanceof Event.WorkflowTaskCompleted c && c.scheduledEventId() == wtId);
+                boolean started = events.stream().anyMatch(e -> e instanceof Event.WorkflowTaskStarted c && c.scheduledEventId() == wtId);
+                if (!completed) {
+                    inFlight = true;
+                    boolean hasTimeout = timers.stream().anyMatch(t -> t.kind() == WORKFLOW_TASK_TIMEOUT);
+                    boolean hasRow = transfers.stream().anyMatch(t -> t.kind() == WORKFLOW_TRANSFER
+                            && t.scheduledEventId() != null && t.scheduledEventId() == wtId);
+                    if (started && !hasTimeout) {
+                        v.add(new Violation("I4", r.workflowId(), r.runId(),
+                                "workflow task " + wtId + " is started and has no timeout timer: nothing will redeliver it"));
+                    } else if (!started && !hasRow && !hasTimeout) {
+                        v.add(new Violation("I4", r.workflowId(), r.runId(),
+                                "workflow task " + wtId + " is scheduled in history but has no transfer row and no timer: nothing will deliver it"));
+                    }
+                }
+            }
+
+            // open activities
+            Set<Long> open = new HashSet<>();
+            for (Event e : events) {
+                if (e instanceof Event.ActivityTaskScheduled) {
+                    open.add(e.eventId());
+                } else if (e instanceof Event.ActivityTaskCompleted x) {
+                    open.remove(x.scheduledEventId());
+                } else if (e instanceof Event.ActivityTaskFailed x) {
+                    open.remove(x.scheduledEventId());
+                } else if (e instanceof Event.ActivityTaskTimedOut x) {
+                    open.remove(x.scheduledEventId());
+                }
+            }
+            for (long id : open) {
+                inFlight = true;
+                boolean hasRow = transfers.stream().anyMatch(t -> t.kind() == ACTIVITY_TRANSFER
+                        && t.scheduledEventId() != null && t.scheduledEventId() == id);
+                boolean hasTimer = timers.stream().anyMatch(t -> t.kind() == ACTIVITY_SCHEDULE_TO_START
+                        || t.kind() == ACTIVITY_START_TO_CLOSE || t.kind() == ACTIVITY_RETRY);
+                if (!hasRow && !hasTimer) {
+                    v.add(new Violation("I4", r.workflowId(), r.runId(),
+                            "activity " + id + " is open with no transfer row and no timeout or retry timer: nothing will run it"));
+                }
+            }
+
+            // open user timers
+            Set<String> openTimers = new HashSet<>();
+            for (Event e : events) {
+                if (e instanceof Event.TimerStarted x) {
+                    openTimers.add(x.timerId());
+                } else if (e instanceof Event.TimerFired x) {
+                    openTimers.remove(x.timerId());
+                } else if (e instanceof Event.TimerCanceled x) {
+                    openTimers.remove(x.timerId());
+                }
+            }
+            if (!openTimers.isEmpty()) {
+                inFlight = true;
+                long userRows = timers.stream().filter(t -> t.kind() == USER_TIMER).count();
+                if (userRows < openTimers.size()) {
+                    v.add(new Violation("I4", r.workflowId(), r.runId(),
+                            openTimers.size() + " timer(s) open in history but " + userRows + " user timer row(s): " + openTimers));
+                }
+            }
+
+            if (!inFlight && !events.isEmpty()) {
+                v.add(new Violation("I4", r.workflowId(), r.runId(),
+                        "RUNNING with no workflow task, no open activity and no open timer: nothing is in flight"));
+            }
+        }
+        return v;
+    }
+
+    // ------------------------------------------------------------------ I6
+
+    public static List<Violation> monotonicTime(Snapshot s) {
+        List<Violation> v = new ArrayList<>();
+        for (Snapshot.RunRow r : s.runs()) {
+            List<Event> events = s.eventsOf(r.runId());
+            for (int i = 1; i < events.size(); i++) {
+                if (events.get(i).eventTime().isBefore(events.get(i - 1).eventTime())) {
+                    v.add(new Violation("I6", r.workflowId(), r.runId(), "event " + events.get(i).eventId() + " at "
+                            + events.get(i).eventTime() + " is before event " + events.get(i - 1).eventId() + " at "
+                            + events.get(i - 1).eventTime()));
+                    break;
+                }
+            }
+        }
+        return v;
+    }
+
+    // ------------------------------------------------------------------ I7
+
+    public static List<Violation> singleLiveRun(Snapshot s) {
+        Map<String, List<Snapshot.RunRow>> live = s.runs().stream()
+                .filter(r -> r.state() == Snapshot.RUNNING)
+                .collect(Collectors.groupingBy(Snapshot.RunRow::workflowId));
+        List<Violation> v = new ArrayList<>();
+        live.forEach((id, rows) -> {
+            if (rows.size() > 1) {
+                v.add(new Violation("I7", id, rows.get(0).runId(), rows.size() + " RUNNING runs for one workflow id: "
+                        + rows.stream().map(Snapshot.RunRow::runId).toList()));
+            }
+        });
+        return v;
+    }
+
+    // ------------------------------------------------------------------ O1
+
+    /** Each run ends in the status and result its seeded plan predicts. */
+    public static List<Violation> outcomes(Snapshot s, Map<UUID, Expected> expected) {
+        List<Violation> v = new ArrayList<>();
+        Map<UUID, Snapshot.RunRow> byRun = s.runs().stream().collect(Collectors.toMap(Snapshot.RunRow::runId, r -> r));
+        expected.forEach((runId, want) -> {
+            Snapshot.RunRow row = byRun.get(runId);
+            if (row == null) {
+                v.add(new Violation("O1", "?", runId, "no run in the database; planned " + want));
+                return;
+            }
+            Event terminal = s.eventsOf(runId).stream().filter(Event::isTerminal).findFirst().orElse(null);
+            if (terminal == null) {
+                v.add(new Violation("O1", row.workflowId(), runId, "RUNNING with no terminal event; planned " + want));
+            } else if (terminal instanceof Event.WorkflowExecutionCompleted c) {
+                JsonNode result = c.result();
+                String got = result == null ? null : result.asText();
+                if (!want.completes() || !want.result().equals(got)) {
+                    v.add(new Violation("O1", row.workflowId(), runId, "COMPLETED with \"" + got + "\"; planned " + want));
+                }
+            } else if (terminal instanceof Event.WorkflowExecutionFailed) {
+                if (want.completes()) {
+                    v.add(new Violation("O1", row.workflowId(), runId, "FAILED; planned " + want));
+                }
+            } else {
+                v.add(new Violation("O1", row.workflowId(), runId, terminal.getClass().getSimpleName() + "; planned " + want));
+            }
+        });
+        return v;
+    }
+}

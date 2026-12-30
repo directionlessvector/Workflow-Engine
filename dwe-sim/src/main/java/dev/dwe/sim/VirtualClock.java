@@ -17,6 +17,10 @@ public final class VirtualClock extends Clock {
         now = now.plus(d);
     }
 
+    public void reset() {
+        now = EPOCH;
+    }
+
     @Override
     public ZoneId getZone() {
         return ZoneOffset.UTC;

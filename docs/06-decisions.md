@@ -827,6 +827,21 @@ the `Clock` and `IdSource` beans are `@ConditionalOnMissingBean` so a context ca
 **Consequence.** No §1 invariant changes. Cost: the sim cannot find a bug that needs two live connections at the same instant; the end-to-end layer and the named tests carry that.
 A failure from a real-process run is scenario-reproducible, not seed-reproducible, and the report says so.
 
+**Amendment (checkpoint S1): the sim does not depend on real time.** S0 left three wall-clock dependences; S1 removes them, each with a red-first test
+(`RealTimeIndependenceTest`: two servers, one seed, a run with real pauses of 2.5 s and 31 s inserted must give the same fingerprint and trace; it failed on both the
+scan count and an unforced takeover before the change).
+- *Lease TTL and the fair-share window never lapse on real time.* The sim sets `dwe.shard.lease-ttl=3650d`, so `lease_expires_at` (stamped by the database clock) never passes by itself.
+  A takeover happens only when the driver calls `SimCluster.expireLease(shard)`. The fair-share window is measured in `ShardManager` nanos.
+- *Virtual nanos.* `ShardManager` takes a `Ticker` (`dev.dwe.server.config.Ticker`, `System::nanoTime` in production, bean replaceable) instead of calling `System::nanoTime` for the
+  window and the renewer's self-fence clock. The sim's `VirtualTicker` moves only when the driver moves it (`Server.advance` moves the clock and the ticker together). The reload-timing
+  diagnostics and the start-up wait for a lone server's predecessor still use real time, and are not part of any fingerprint.
+- *The scan does not wait for rows to age.* The sim sets `dwe.transfer.scan-age=0s`, and `loadTransferTasksOlderThan` compares `created_at <= now() - age` (was `<`), so an age of zero
+  is "every row", independent of how much real time passed since the row was written. At the production default of 2 s the comparison is unchanged in effect.
+- *An empty poll returns at once* (`dwe.matching.poll-timeout=0ms`), so the driver never waits out a long-poll timeout.
+Rejected: *patching the engine to read an injected clock for lease SQL (`now()`)*. The lease SQL runs in the database; moving it to the application clock would change what fencing
+compares and is a §1 invariant 2 change. Setting a TTL that cannot lapse is the same effect with no engine change.
+Cost: a fault that needs a lease to lapse on its own timing (a renew that arrives late) is not reachable in the sim; `ShardManagerTest`, `RenewUnderLoadTest` and `FrozenOwnerTest` cover it.
+
 ## ADR-029 — "Effect once per key" means one stable key and no effect without a schedule
 
 **Context.** `04-phases.md` Phase 4 exit 1 said "every effect observed exactly once per key". Activities are delivered at least once (ADR-015); a downstream can see one key
