@@ -114,6 +114,33 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 4 checkpoint S0: seams, `dwe-sim`, the fingerprint
+
+Built:
+- Plan updated and approved with changes (`7d5ac29`): poll and answer are separate seeded steps, tasks stay in flight; I4 counts only a transfer row or an acting timer row, planted on the workflow-task transfer row; outcome check O1 against a seeded plan, planted on a skipped activity transfer row; D3 wording; D2 clamp in S2 after I6 is shown red (ADR-030 will say the clamp does not stop a skewed clock firing a timer early).
+- Engine seams, no behaviour change at defaults (ADR-028): `IdSource` (run ids, owner id), `dwe.shard.background` (default true; false = no renewer, acquirer or dispatcher thread, first acquire pass still runs), `Clock` and `IdSource` beans `@ConditionalOnMissingBean`, `Event.terminalTypes()` / `Event.isTerminal` (the one list of closing events: Completed, Failed, TimedOut, Terminated, ContinuedAsNew).
+- `dwe-sim`: `SimCluster` (real server contexts, no web server, no background threads, one real Postgres reset per run), `VirtualClock`, `SeededIds`, `Fingerprint` (SHA-256 of every history row: shard, workflow, run, event id, type, time, payload).
+- ADR-028 (what a seed reproduces, the "not reproduced" list) and ADR-029 (effect once per key; `04-phases.md` exit 1 reworded).
+
+Tests, each seen red first:
+- `ServerSeamsTest` x2 + `BackgroundDefaultTest` control (red on the old code: owner id random; threads started). Mutation: removing the `background` early return turns the thread test red.
+- `TerminalEventsTest` (every `Event` subtype classified; red until `Event.terminalTypes()` existed).
+- `SeedReproducesTest` x4: same seed twice gives one fingerprint; seed 43 differs from 42; a real-clock jitter plant and random-id plant each change the fingerprint. The same-seed test passed on first run, so it was mutation-checked: `UUID.randomUUID()` put back in `WorkflowService.start` turned it red on the fingerprint assertion, restored green.
+
+Measured:
+- Full `./gradlew clean test` (Apple M4): common 88, server 244, sdk 84, examples 17, sim 4 = 437 tests, 0 failures, 5 m 48 s, one run. Not a repeat-run result.
+- The first full run had one failure: `ServerSeamsTest` scanned every thread in the JVM and saw `lease-renewer` threads of other cached test contexts. A bug in my test, not the engine. Fixed by comparing the thread set before and after `start()`; the control uses the same helper. Not retried away: re-run after the fix.
+
+Broken / in flight:
+- Existing tests edited: none. (`ServerConfig.clock()` became `@ConditionalOnMissingBean`; `ServiceTest`'s `@Primary` clock still wins.)
+- S0 runs one server per cluster only; two-server clusters are not exercised yet (S2). The owner id is not in the fingerprint (never written to history). The fingerprint covers history only, not task or timer rows.
+- Per-run cost of a `SimCluster` start (a Spring context) is not measured yet; S1 reuses contexts across workflows.
+
+Next:
+- Your review of S0. Then S1: workload and driver (poll and answer separate, tasks in flight), checkers I1, I3, I4, I6, I7 and O1.
+
+---
+
 ## 2026-12-30 — Phase 3 checkpoint C: failover, scan, split-brain, reload time
 
 Built:

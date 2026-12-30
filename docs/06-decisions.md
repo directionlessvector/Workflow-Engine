@@ -798,3 +798,43 @@ transfer processor, never inside a transaction (invariant 3).
 
 **Consequence.** No §1 invariant changes. What the project can no longer claim until Kafka exists: that a broker outage was survived. What it can claim: the delivery path in
 memory is a cache of the outbox, and losing it, by a dropped push or a killed process, is recovered.
+
+## ADR-028 — What a simulation seed reproduces, and the seams that make it so
+
+**Context.** Phase 4 needs failures that reproduce "exactly from a seed" (`04-phases.md`), but the engine runs on real Postgres, real threads and
+the database's own clock. Full determinism of all of that is not available for free. The plan is `docs/superpowers/plans/2026-12-30-phase-4.md`.
+
+**Decision.** `dwe-sim` drives the real service classes serially: one driver thread, a virtual clock per server, ids drawn from the seed, every
+background thread off (`dwe.shard.background=false`, `dwe.timer.dispatcher=false`, `dwe.transfer.scan-enabled=false`), and a real Postgres reset between
+runs. A seed fixes the workload, the fault schedule, the order of engine calls, virtual times and ids, therefore event ids, types, times and payloads. The proof is a
+fingerprint (a hash of every history) that must be equal across two runs of one seed (`SeedReproducesTest`), shown able to fail by planting a wall clock, random ids, and
+a `UUID.randomUUID()` in the engine itself.
+
+A seed does **not** reproduce: thread interleavings inside the engine (matching, the scan against pollers, forwarder retries), Postgres lock waits and the moment a lease expires
+relative to an open transaction, HTTP and the SDK worker's poll loops, wall-clock durations and database-stamped columns. Those are covered by named tests that already exist
+(`TransferScannerTest`, `ForwardDeadlineTest`, `ShardFencingTest`, `SplitBrainTest`, `FrozenOwnerTest`, `TopologyPollingTest`). The owner id is not part of the fingerprint
+(it is never written to history); it is seeded anyway so the shards table repeats.
+
+The engine seams, each a no-op at production defaults and proved so by the full suite: `IdSource` (random in production, seeded in the sim) used for run ids and the owner id;
+`dwe.shard.background` (default `true`; `false` starts no renewer, watchdog, acquirer or dispatcher, and the driver calls `acquirePass`, `renewNow`, `checkSelfFenceNow`);
+the `Clock` and `IdSource` beans are `@ConditionalOnMissingBean` so a context can supply its own; `Event.terminalTypes()` / `Event.isTerminal`, the one list of closing events.
+
+**Rejected.**
+- *A simulated store and scheduler* (the store behind an interface, an in-memory model of the conditional writes and lock behaviour, virtual threads). About three weeks, and the sim would
+  test a model of `FOR KEY SHARE`, transaction atomicity of append plus outbox (invariant 3) and the conditional `UPDATE` instead of the SQL. It breaks CLAUDE.md §5 (no mocked database on the history path).
+- *A seeded schedule over real threads and HTTP.* The schedule repeats, the interleaving does not, so a failure reproduces only sometimes, and 10,000 workflows is not reachable in real processes.
+
+**Consequence.** No §1 invariant changes. Cost: the sim cannot find a bug that needs two live connections at the same instant; the end-to-end layer and the named tests carry that.
+A failure from a real-process run is scenario-reproducible, not seed-reproducible, and the report says so.
+
+## ADR-029 — "Effect once per key" means one stable key and no effect without a schedule
+
+**Context.** `04-phases.md` Phase 4 exit 1 said "every effect observed exactly once per key". Activities are delivered at least once (ADR-015); a downstream can see one key
+more than once, and the engine cannot prevent that without a transactional downstream. The wording promised something the design does not give.
+
+**Decision.** The exit and the checker (I2) say: every effect carries **one stable key per scheduled activity** (`(run_id, scheduled_event_id)`, attempt excluded, invariant 4); a repeated
+delivery is the same key and is counted as a redelivery, not a violation; and **no effect exists without an `ActivityTaskScheduled` for its key**. `docs/04-phases.md` exit 1 is amended to that wording.
+
+**Rejected.** *Requiring each key to reach the downstream exactly once.* Unachievable with at-least-once delivery; the key exists so the downstream can deduplicate, and the counting mock does exactly that.
+
+**Consequence.** No §1 invariant changes. The project claims stable keys and an effect that can be made idempotent; it does not claim exactly-once effects (the same line as ADR-015).

@@ -7,7 +7,6 @@ import dev.dwe.server.timer.TimerProcessor;
 import java.time.Duration;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -40,6 +39,8 @@ public class ShardManager {
     private final MatchingService matching;
     private final TimerProcessor timers;
     private final boolean runDispatcher;
+    private final boolean background;
+    private final dev.dwe.server.config.IdSource ids;
     private final ShardRouter router;
     private final int clusterSize;
     private final long windowNanos;
@@ -71,10 +72,12 @@ public class ShardManager {
             @Value("${dwe.shard.self-fence:true}") boolean selfFence,
             @Value("${dwe.shard.acquire-give-up:60s}") Duration acquireGiveUp,
             @Value("${dwe.shard.fair-share-window:#{null}}") Duration fairShareWindow,
+            @Value("${dwe.shard.background:true}") boolean background,
+            dev.dwe.server.config.IdSource ids,
             org.springframework.core.env.Environment env) {
         this(bootstrap, leases, history, matching, timers, runDispatcher, shardCount, clusterSize, leaseTtl,
                 renewIntervalFor(renewInterval, leaseTtl), acquireInterval, selfFence, acquireGiveUp, System::nanoTime,
-                fairShareWindow != null ? fairShareWindow : leaseTtl, () -> addressFrom(env));
+                fairShareWindow != null ? fairShareWindow : leaseTtl, () -> addressFrom(env), background, ids);
     }
 
     /** {@code dwe.server.address}, else this server's own port on localhost (known once the web server is up). */
@@ -129,6 +132,37 @@ public class ShardManager {
             LongSupplier nanos,
             Duration fairShareWindow,
             java.util.function.Supplier<String> address) {
+        this(bootstrap, leases, history, matching, timers, runDispatcher, shardCount, clusterSize, leaseTtl, renewInterval,
+                acquireInterval, selfFence, acquireGiveUp, nanos, fairShareWindow, address, true,
+                dev.dwe.server.config.IdSource.random());
+    }
+
+    /**
+     * {@code background=false} (ADR-028) starts no renewer, watchdog, acquirer or timer dispatcher: the caller
+     * drives {@link #acquirePass}, {@link #renewNow} and {@link #checkSelfFenceNow} itself. The first acquire
+     * pass in {@link #start} still runs.
+     */
+    public ShardManager(
+            ShardBootstrap bootstrap,
+            ShardLeaseRepository leases,
+            HistoryStore history,
+            MatchingService matching,
+            TimerProcessor timers,
+            boolean runDispatcher,
+            int shardCount,
+            int clusterSize,
+            Duration leaseTtl,
+            Duration renewInterval,
+            Duration acquireInterval,
+            boolean selfFence,
+            Duration acquireGiveUp,
+            LongSupplier nanos,
+            Duration fairShareWindow,
+            java.util.function.Supplier<String> address,
+            boolean background,
+            dev.dwe.server.config.IdSource ids) {
+        this.background = background;
+        this.ids = ids;
         this.address = address;
         this.bootstrap = bootstrap;
         this.leases = leases;
@@ -157,7 +191,7 @@ public class ShardManager {
         stop();
         history.onFenced(this::onFenced);
         bootstrap.bootstrap(router.shardCount());
-        ownerId = "server-" + UUID.randomUUID();
+        ownerId = "server-" + ids.next();
         startedAtNanos = nanos.getAsLong();
         long deadline = System.nanoTime() + acquireGiveUp.toNanos();
         acquirePass();
@@ -167,6 +201,9 @@ public class ShardManager {
         }
         if (owned.isEmpty()) {
             log.warn("server {} holds no shard yet; it keeps polling", ownerId);
+        }
+        if (!background) {
+            return;
         }
         if (runDispatcher) {
             timers.start();

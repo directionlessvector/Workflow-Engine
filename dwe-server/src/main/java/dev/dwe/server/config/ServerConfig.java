@@ -26,7 +26,15 @@ public class ServerConfig {
         return DweJson.mapper();
     }
 
+    /** Random in production; the simulation registers its own seeded source first (ADR-028). */
     @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
+    IdSource idSource() {
+        return IdSource.random();
+    }
+
+    @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
     Clock clock() {
         return Clock.systemUTC();
     }

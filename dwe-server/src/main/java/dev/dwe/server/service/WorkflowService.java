@@ -69,6 +69,7 @@ public class WorkflowService {
     private final TimerProcessor timers;
     private final ActivityService activities;
     private final Clock clock;
+    private final dev.dwe.server.config.IdSource ids;
     private final Duration pollTimeout;
     private final Duration taskTimeout;
     private final RetryPolicy taskRetry;
@@ -80,6 +81,7 @@ public class WorkflowService {
             TimerProcessor timers,
             ActivityService activities,
             Clock clock,
+            dev.dwe.server.config.IdSource ids,
             @Value("${dwe.matching.poll-timeout:30s}") Duration pollTimeout,
             @Value("${dwe.workflow-task.timeout:10s}") Duration taskTimeout,
             @Value("${dwe.workflow-task.retry-initial:1s}") Duration retryInitial,
@@ -90,6 +92,7 @@ public class WorkflowService {
         this.timers = timers;
         this.activities = activities;
         this.clock = clock;
+        this.ids = ids;
         this.pollTimeout = pollTimeout;
         this.taskTimeout = taskTimeout;
         this.taskRetry = new RetryPolicy(retryInitial, 2.0, retryMax, 0);
@@ -107,7 +110,7 @@ public class WorkflowService {
 
     public StartWorkflowResponse start(StartWorkflowRequest request) {
         ShardContext shard = shards.shardFor(request.workflowId());
-        StartResult result = history.start(shard, request, UUID.randomUUID(), clock.instant());
+        StartResult result = history.start(shard, request, ids.next(), clock.instant());
         result.tasks().forEach(matching::push);
         return new StartWorkflowResponse(result.runId(), result.started());
     }

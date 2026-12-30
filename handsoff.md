@@ -3,17 +3,19 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (Phase 3 closed in the docs; Phase 4 plan written, waiting for your approval; no Phase 4 code)
+**Last updated:** 2026-12-30 (Phase 4 checkpoint S0 built, stopped at STOP S0 for review)
 
 ## What we are doing
-Phase 3 is closed (checkpoint C accepted; ADR-027 amends exit 3 to its scan form, Kafka deferred and still planned; `07-progress.md` ticks only what a named test proves).
-Phase 4 (chaos and deterministic simulation) is **planned, not started**: `docs/superpowers/plans/2026-12-30-phase-4.md`.
+Phase 4 plan approved with five changes (`7d5ac29`): poll and answer are separate seeded steps with tasks in flight; I4 needs work that will actually move a run
+(transfer row or timer row, a scheduled event alone does not count; planted on the workflow-task transfer row); outcome check O1 against a seeded plan; D3 reading
+of I2 (ADR-029, also corrects "exactly once per key" in `04-phases.md`); D2 clamp of `event_time`, to be done in S2 only after I6 is shown red, ADR-030, which must say the
+clamp does not stop a skewed clock firing a timer early.
+Checkpoint S0 is built: engine seams, the `dwe-sim` module, `SimCluster`, `Fingerprint`, `SeedReproducesTest`. ADR-028 and ADR-029 written.
 
 ## Code area in focus
-- Nothing in code. The plan proposes a serialised engine over real Postgres (option C), five checkpoints S0 to S4 with a stop after each, and four decisions D1 to D4 for you
-  (accept option C; what to do if I6 fails under clock skew; the reading of I2; a nightly workflow).
-- Likely first finding to expect: I6 (event time is the writing server's clock, no clamp). Changing it touches a write path: stop and ask.
-- Next: your review of the plan. Then S0 (engine seams: id supplier, background threads off, `Event.isTerminal`; the `dwe-sim` module; the fingerprint) only after approval.
+- `dwe-server`: `IdSource` (run ids and owner id), `dwe.shard.background=false` (no renewer, acquirer or dispatcher), `Clock` and `IdSource` beans `@ConditionalOnMissingBean`.
+- `dwe-common`: `Event.terminalTypes()` / `Event.isTerminal`. `dwe-sim`: `SimCluster`, `VirtualClock`, `SeededIds`, `Fingerprint`, `SimDatabase`.
+- Next: your review of S0. Then S1 (workload with poll/answer steps and tasks in flight, driver, checkers I1 I3 I4 I6 I7 and O1) only after approval.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
@@ -52,4 +54,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user to review the Phase 4 plan and answer D1 to D4. Do not write Phase 4 code unasked. Commits after `9b448ff` are not pushed.
+Wait for the user to review S0. Do not start S1 unasked. Commits after `9b448ff` are not pushed.

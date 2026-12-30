@@ -57,6 +57,20 @@ public sealed interface Event {
 
     Instant eventTime();
 
+    /** The one list of events that close a run. The simulation's terminal-once check (I1) reads this and nothing else. */
+    static java.util.Set<Class<? extends Event>> terminalTypes() {
+        return java.util.Set.of(
+                WorkflowExecutionCompleted.class,
+                WorkflowExecutionFailed.class,
+                WorkflowExecutionTimedOut.class,
+                WorkflowExecutionTerminated.class,
+                WorkflowExecutionContinuedAsNew.class);
+    }
+
+    static boolean isTerminal(Event e) {
+        return terminalTypes().contains(e.getClass());
+    }
+
     /** The stable identity written to {@code history_events.event_type}. */
     default EventType type() {
         return EventType.of(getClass());
