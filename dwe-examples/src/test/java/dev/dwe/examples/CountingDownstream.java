@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -22,6 +23,7 @@ final class CountingDownstream implements AutoCloseable {
     private final HttpServer server;
     private final Map<String, AtomicInteger> counts = new ConcurrentHashMap<>();
     private final List<String> calls = new CopyOnWriteArrayList<>();
+    private final Map<String, CountDownLatch> holds = new ConcurrentHashMap<>();
 
     CountingDownstream() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -35,12 +37,27 @@ final class CountingDownstream implements AutoCloseable {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             counts.computeIfAbsent(path, p -> new AtomicInteger()).incrementAndGet();
             calls.add(path + " " + body);
+            CountDownLatch hold = holds.remove(path); // only the first call to a held path is held
+            if (hold != null) {
+                try {
+                    hold.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             byte[] ok = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, ok.length);
             exchange.getResponseBody().write(ok);
             exchange.close();
         });
         server.start();
+    }
+
+    /** The next call to {@code path} is answered only after the returned latch is counted down. */
+    CountDownLatch holdNextCall(String path) {
+        CountDownLatch latch = new CountDownLatch(1);
+        holds.put(path, latch);
+        return latch;
     }
 
     URI uri() {

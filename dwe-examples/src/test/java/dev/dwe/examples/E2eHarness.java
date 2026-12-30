@@ -4,6 +4,7 @@ import dev.dwe.common.api.StartWorkflowRequest;
 import dev.dwe.common.event.Event;
 import dev.dwe.common.json.DweJson;
 import dev.dwe.examples.order.Order;
+import dev.dwe.examples.scenario.Scenario;
 import dev.dwe.sdk.client.DweClient;
 import java.io.File;
 import java.io.IOException;
@@ -37,21 +38,54 @@ final class E2eHarness implements AutoCloseable {
     private final Path logDir;
     private final DweClient client;
     private final URI serverUri;
+    private final List<String> serverCommand;
+    private final Duration serverPollTimeout;
+    private Process server;
+    private int serverStarts;
 
     E2eHarness(Duration serverPollTimeout) throws Exception {
+        this(serverPollTimeout, List.of());
+    }
+
+    /** {@code extraServerArgs} are Spring properties such as {@code --dwe.shard.lease-ttl=8s}. */
+    E2eHarness(Duration serverPollTimeout, List<String> extraServerArgs) throws Exception {
+        this.serverPollTimeout = serverPollTimeout;
         postgres.start();
         downstream = new CountingDownstream();
         logDir = Files.createDirectories(Path.of("build", "e2e-logs"));
         int port = freePort();
         serverUri = URI.create("http://127.0.0.1:" + port);
-        launch("server-" + port, List.of(java(), "-Xmx256m", "-jar", serverJar(),
+        List<String> command = new ArrayList<>(List.of(java(), "-Xmx256m", "-jar", serverJar(),
                 "--server.port=" + port,
                 "--spring.datasource.url=" + postgres.getJdbcUrl(),
                 "--spring.datasource.username=" + postgres.getUsername(),
                 "--spring.datasource.password=" + postgres.getPassword(),
                 "--dwe.matching.poll-timeout=" + serverPollTimeout.toMillis() + "ms"));
-        awaitHealthy();
+        command.addAll(extraServerArgs);
+        serverCommand = List.copyOf(command);
+        startServer();
         client = new DweClient(serverUri, Duration.ofSeconds(30));
+    }
+
+    private void startServer() throws Exception {
+        server = launch("server-" + serverUri.getPort() + "-" + (++serverStarts), serverCommand);
+        awaitHealthy();
+    }
+
+    /** SIGKILL: no shutdown hook runs, the lease is not released, in-memory state is gone. */
+    void killServer() throws InterruptedException {
+        server.destroyForcibly();
+        server.waitFor();
+    }
+
+    /** A new server process on the same port and database. It may wait for the dead one's lease to lapse. */
+    void restartServer() throws Exception {
+        startServer();
+    }
+
+    /** How long a killed process's abandoned long poll can still be registered with the server. */
+    void letAbandonedPollsExpire() throws InterruptedException {
+        Thread.sleep(serverPollTimeout.toMillis() + 1500);
     }
 
     DweClient client() {
@@ -63,8 +97,8 @@ final class E2eHarness implements AutoCloseable {
     }
 
     /** Starts a worker process. {@code maxWorkflowTasks} 0 means unlimited. */
-    Process startWorker(String workerId, int maxWorkflowTasks) throws IOException {
-        return launch("worker-" + workerId, List.of(java(), "-Xmx128m",
+    Process startWorker(String workerId, int maxWorkflowTasks, String... extraFlags) throws IOException {
+        List<String> command = new ArrayList<>(List.of(java(), "-Xmx128m",
                 "-cp", System.getProperty("dwe.worker.classpath"),
                 "dev.dwe.examples.WorkerMain",
                 "--server=" + serverUri,
@@ -72,6 +106,13 @@ final class E2eHarness implements AutoCloseable {
                 "--task-queue=orders",
                 "--worker-id=" + workerId,
                 "--max-workflow-tasks=" + maxWorkflowTasks));
+        command.addAll(List.of(extraFlags));
+        return launch("worker-" + workerId, command);
+    }
+
+    UUID startScenario(String workflowId, Scenario scenario) {
+        return client.startWorkflow(new StartWorkflowRequest(
+                workflowId, "scenario", "orders", DweJson.mapper().valueToTree(scenario), "req-" + workflowId, null)).runId();
     }
 
     UUID startOrder(String workflowId, Order order) {
@@ -92,7 +133,8 @@ final class E2eHarness implements AutoCloseable {
         return (int) queryLong("SELECT state FROM workflow_executions WHERE workflow_id = '" + workflowId + "'");
     }
 
-    private long queryLong(String sql) {
+    /** A scalar from the database the server writes to; -1 if there is no row. */
+    long queryLong(String sql) {
         try (Connection c = DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
                 ResultSet rs = c.createStatement().executeQuery(sql)) {
             return rs.next() ? rs.getLong(1) : -1;

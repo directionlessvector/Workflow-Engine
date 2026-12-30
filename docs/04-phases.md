@@ -145,6 +145,13 @@ commits first. Run it red before adding the lock.
    the workflow code is fixed the run completes from its history. Assert that the retry
    delays grow.
 
+Built as `Phase2ExitTest` (dwe-examples): real server and worker processes, a Postgres container, the
+downstream in the test process, every wait on history or database state. Exits 1 to 5 are its first five
+tests; two crash tests extend them: **6** SIGKILL a worker mid-activity (the downstream sees at least two
+calls and exactly one distinct key) and **7** SIGKILL the server with an activity retry and a user timer
+pending, restart it (it waits out the dead lease) and both runs finish. A killed worker's long poll is
+allowed to expire before the next worker starts; that wait is a precondition, never the assertion.
+
 ---
 
 ## Phase 3 — Sharding, leases, fencing (1 week)

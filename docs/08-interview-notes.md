@@ -17,10 +17,13 @@ How to talk about this. The project is only worth what you can explain in the ro
 |---|---|---|
 | A worker killed mid-workflow resumes and the activity ran once | Phase 1, exit 2 | **Proven 2026-12-29, for a kill between activities** by `WorkerKillTest`: SIGKILL of the worker after `charge` completed, a second worker finishes the run, and the downstream (in the test process) saw `charge` once. The kill lands with nothing in flight: a kill mid-activity or mid-workflow-task needs Phase 2's timeouts and is not covered. See `07-progress.md` |
 | The fence is a lock: acquire blocks while a history write is open | Phase 1, exit 3 | **Proven 2026-12-29** by `ShardFencingTest`: with a start open at commit, B's acquire is seen waiting on a `Lock` in `pg_stat_activity` and returns only after A commits; the same scenario fails against the single-`UPDATE` join and the autocommit fence. See `07-progress.md` |
-| Non-determinism is detected and history stays valid | Phase 2, exit 1 | TBD |
-| Activity failures exhaust retries, then fail the run | Phase 2, exit 2 | TBD |
-| All retries of one activity share one idempotency key | Phase 2, exit 4 | TBD |
-| Workflow task failures retry forever with backoff, run stays RUNNING, completes after the fix | Phase 2, exit 5 | TBD |
+| Non-determinism is detected and history stays valid | Phase 2, exit 1 | **Proven 2026-12-30** by `Phase2ExitTest.exit1`: a workflow that branches on `Math.random()` (and puts the value in an activity input) has its replayed task fail with `NonDeterminismException`; the history is dense, ends at the single recorded `WorkflowTaskFailed`, holds one scheduled activity per completed task, and does not grow across further retries. With divergence detection disabled the test goes red. |
+| Activity failures exhaust retries, then fail the run | Phase 2, exit 2 | **Proven 2026-12-30** by `Phase2ExitTest.exit2`: three downstream calls (`maximumAttempts` 3), one `ActivityTaskStarted(attempt=3)`, `WorkflowExecutionFailed` carrying the original "card declined". With retries disabled it goes red. |
+| All retries of one activity share one idempotency key | Phase 2, exit 4 | **Proven 2026-12-30** by `Phase2ExitTest.exit4`: the downstream, in the test process, saw attempts 1, 2, 3 with one key, equal to `(run id, scheduled event id)`. Folding the attempt into the key turns it red. |
+| Workflow task failures retry forever with backoff, run stays RUNNING, completes after the fix | Phase 2, exit 5 | **Proven 2026-12-30** by `Phase2ExitTest.exit5`: `state` sampled as 0 throughout, delays between the first four consecutive failures grew roughly 1 s, 2 s, 4 s (asserted as each at least 1.5x the last), one `WorkflowTaskFailed` in history, and a second worker with the fixed code completes the run. A constant backoff turns it red. |
+| A 5 s sleep survives a worker restart; fired minus started >= 5 s | Phase 2, exit 3 | **Proven 2026-12-30** by `Phase2ExitTest.exit3`: the worker is SIGKILLed after `TimerStarted`, another finishes the run, `TimerFired` is at least 5 s after `TimerStarted`. A timer that fires at once turns it red. |
+| A worker killed mid-activity: the downstream is called again with the same key | Phase 2, beyond the exits | **Proven 2026-12-30** by `Phase2ExitTest.exit6`: the call is in flight when the worker is SIGKILLed, start-to-close expires, the retry on another worker calls the downstream again; at least two calls, one distinct key. |
+| A killed server loses neither an activity retry nor a user timer | Phase 2, beyond the exits | **Proven 2026-12-30** by `Phase2ExitTest.exit7`: SIGKILL with both timer rows pending, restart on the same database (after the dead lease lapses), both runs finish; the retry ran as attempt 2. With the startup timer reload removed it goes red. |
 | Timers due at the same instant respect the per-shard limit and none fires early | Phase 5, exit 4 | TBD |
 | A stale shard owner's write is rejected after a pause | Phase 3, exit 1 | TBD |
 | Invariants I1–I7 hold under random kills at `<W>` workflows | Phase 4, exit 1 | TBD |
@@ -36,19 +39,19 @@ How to talk about this. The project is only worth what you can explain in the ro
 > when a server dies halfway through. You end up charged but not shipped. Teams patch
 > it with status columns and cron sweepers, and it stays buggy.
 >
-> I built a durable execution engine that solves it generically. **[TARGET · Phase 2: so far one demo workflow with sequential activities runs end to end; "generically" waits for determinism checks, retries and timeouts]**
+> I built a durable execution engine that solves it generically.
 > Workflow code is written as ordinary sequential Java, but the engine records every
 > step to an append-only history. After a crash, a different worker replays that
 > history: each completed step returns its stored result instead of running again, so
 > execution fast-forwards to exactly where it died and continues. To the user's code,
 > the crash never happened. (Proven in Phase 1 for a worker killed between two activities: a
-> second worker finishes the run and the first activity ran once. A kill mid-activity is Phase 2.)
+> second worker finishes the run and the first activity ran once. A kill mid-activity is Phase 2, and proven there: see the ledger.)
 >
 > The interesting problems were the ones replay creates. Workflow code has to be
-> deterministic, so I built runtime divergence detection. **[TARGET · Phase 2, exit 1]**
+> deterministic, so I built runtime divergence detection.
 > Side effects can still duplicate in the window between doing something and recording
 > it, so the engine hands every activity a stable idempotency key.
-> **[TARGET · Phase 2, exit 4]** And two processes can both think they own a shard after
+> And two processes can both think they own a shard after
 > a GC pause, so every write is fenced with a lease token checked in the database.
 > **[TARGET · stale-owner shutdown: Phase 3, exit 1]**
 >
@@ -69,8 +72,7 @@ You don't. Exactly-once execution does not exist — there is no ordering of "do
 effect" and "record that you did it" that survives a crash between them. What you get is
 at-least-once delivery plus an idempotent receiver. The engine's job is to supply a key
 that is stable across every retry, derived from `(run_id, scheduled_event_id)` and
-explicitly excluding the attempt number. **[TARGET · Phase 2, exit 4: nothing generates
-the key yet; only the `activity_state.idempotency_key` column exists.]** Whether the
+explicitly excluding the attempt number. Whether the
 effect is truly once depends on the downstream honouring that key.
 
 **"What if two workers both think they own a shard?"**
@@ -100,7 +102,7 @@ with backoff and leaves the run stalled but alive, because a code bug is fixable
 failing 10,000 live business processes over a null pointer is worse than stalling them
 until a patch ships. An activity failure exhausts its retry policy and then fails the
 run, because that's the outside world saying no, which is information the workflow needs.
-**[TARGET · Phase 2. Activity side: exit 2. Workflow-task side: exit 5.]**
+(`Phase2ExitTest`, exits 2 and 5, against real processes.)
 
 **"What breaks at scale?"**
 

@@ -3,17 +3,18 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (review findings 1, 2, 3, 5, 6 fixed; 4 and 7 deferred; waiting for your go on checkpoint C)
+**Last updated:** 2026-12-30 (checkpoint C built: Phase 2 exit criteria pass end to end; waiting for your review before Phase 3)
 
 ## What we are doing
 Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
 `docs/superpowers/plans/2026-12-29-phase-2.md`. Three checkpoints, stop for review after each.
-**Now: checkpoints A and B are built and reviewed; review findings are fixed or deferred. Checkpoint C has not started.**
+**Now: checkpoints A, B and C are built. Phase 2 is complete; Phase 3 has not been started.**
 
 ## Code area in focus
 - Just finished: `dwe-server` (`ActivityService`, `WorkflowService`, `TimerService`, `TimerProcessor`,
   `HistoryStore.change`/`StateExtras`, V2 migration), SDK worker failure reporting, `Activity` API.
-- Next: `dwe-examples` end-to-end tests with real processes (checkpoint C).
+- Just finished: `dwe-examples` (`scenario/`, `WorkerMain --broken`), `E2eHarness` (restartable server), `Phase2ExitTest`.
+- Next: nothing until the user decides; Phase 3 (sharding, leases, fencing) is the next phase.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
@@ -22,13 +23,14 @@ Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
   conflict, task requeued if the start write fails); fencing audit clean.
 - Review of 5d54641..HEAD: livelock fixed with one pending workflow task per run (ADR-021), stale timeout timers
   ignored, requeue only on a failed start write, Error no longer kills the timer dispatcher, conflict in the
-  invalid-command path is a stale task. 323 tests, 0 failures. ADR-018 to 021.
+  invalid-command path is a stale task. ADR-018 to 021.
+- Checkpoint C: `Phase2ExitTest` exits 1 to 5 plus mid-activity worker kill and server kill; each broken once and seen red;
+  5 of 5 consecutive full e2e runs green after fixing a flaky test (see the last 07 entry). 331 tests, 0 failures.
 
 ## Not done / open
-- Checkpoint C (tests 14 to 19): non-determinism e2e, always-failing activity, sleep survives a worker
-  kill (fired minus started >= 5s), same key on every attempt, broken-then-fixed worker (run `RUNNING`
-  throughout, delays grow), kill mid-activity (>= 2 downstream calls, exactly 1 distinct key).
-  Needs: a sleep workflow, a broken-workflow mode and a holding downstream in `dwe-examples`.
+- Known and not fixed: an event landing between `completeWorkflowTask`'s in-flight check and its append drops the
+  worker's answer and costs about 11 s (task timeout plus backoff). Pinned by `EventLandsDuringCompletionTest`.
+- Not proven end to end: schedule-to-start expiry, `sideEffect` markers (service and SDK level only).
 - Deferred review findings: (4) stale outbox rows are never deleted, (7) activity retry write has no execution-row CAS.
   Reasons are in the last 07 entry.
 - Heartbeats, activity cancel, per-task deadline for non-blocking loops.
@@ -42,4 +44,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user's go, then build checkpoint C and stop.
+Wait for the user. Do not start Phase 3 unasked.

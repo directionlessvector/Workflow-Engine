@@ -56,16 +56,19 @@ Rules:
 - [x] **Exit: worker killed between activities, workflow still completes, `charge` ran once** (kill lands with nothing in flight; mid-activity and mid-workflow-task kills need Phase 2 timeouts)
 
 ### Phase 2 — Determinism and idempotency
-- [ ] `Workflow.now/randomUUID/newRandom/sleep`
-- [ ] Timer processor with timing wheel
-- [ ] Activity retry policies + timeout timers
-- [ ] Stable idempotency key threaded to activities
-- [ ] Non-determinism detection fails the task, not the history
-- [ ] Workflow-task-failure semantics (infinite retry)
-- [ ] `MarkerRecorded` + `Workflow.sideEffect`
-- [ ] **Exit: non-deterministic workflow detected, history still valid**
-- [ ] **Exit: all retries of one activity share one idempotency key**
-- [ ] **Exit: failing workflow task retries with backoff, run stays RUNNING, completes after the fix**
+- [x] `Workflow.now/randomUUID/newRandom/sleep`
+- [x] Timer processor (a min-heap with a dispatcher thread, reloaded from `timer_tasks`; ADR-020 says why not a wheel)
+- [x] Activity retry policies + timeout timers
+- [x] Stable idempotency key threaded to activities
+- [x] Non-determinism detection fails the task, not the history
+- [x] Workflow-task-failure semantics (infinite retry)
+- [x] `MarkerRecorded` + `Workflow.sideEffect`
+- [x] **Exit 1: non-deterministic workflow detected, history still valid** (`Phase2ExitTest.exit1`)
+- [x] **Exit 2: always-failing activity retries per policy, then fails the run with its cause** (`exit2`)
+- [x] **Exit 3: a 5 s sleep survives a worker kill, fired minus started >= 5 s** (`exit3`)
+- [x] **Exit 4: all retries of one activity share one idempotency key** (`exit4`)
+- [x] **Exit 5: failing workflow task retries with growing backoff, run stays RUNNING, completes after the fix** (`exit5`)
+- [x] Beyond the exits: worker killed mid-activity (`exit6`), server killed with a retry and a timer pending (`exit7`)
 
 ### Phase 3 — Sharding, leases, fencing
 - [ ] Frontend shard routing
@@ -109,6 +112,53 @@ Rules:
 ---
 
 ## Log
+
+## 2026-12-30 — Phase 2, checkpoint C: the exit criteria with real processes
+
+Built `Phase2ExitTest` (7 tests) on the existing `E2eHarness`: the server's bootJar and the workers are OS
+processes, Postgres is a container, `CountingDownstream` is in the test process. The harness gained a
+restartable server (`killServer`/`restartServer`, same port and database, lease TTL 8 s), extra worker
+flags, and a downstream that can hold one call open. `dwe-examples` gained a scenario workflow (one
+workflow, behaviour chosen by its input) and its activities; `WorkerMain` registers them and takes
+`--broken=true`. Every wait is on history or database state with a timeout. The one time-based wait, for a
+killed worker's abandoned long poll to lapse (server poll timeout + 1.5 s), is a precondition.
+
+| Test | Exit | What it asserts | Broken once, it went red because |
+|---|---|---|---|
+| `exit1` | 1 | `Math.random()` workflow: task fails with `NonDeterminism`, one `WorkflowTaskFailed`, it is the last event, ids dense, history does not grow over further retries, one scheduled activity per completed task, run `RUNNING` | divergence ignored: "timed out waiting for the workflow task to fail more than once" |
+| `exit2` | 2 | three downstream calls, one `ActivityTaskStarted(attempt=3)`, `WorkflowExecutionFailed` carries "card declined", state FAILED | retries off: "maximumAttempts is 3 expected 3 but was 1" |
+| `exit3` | 3 | worker SIGKILLed after `TimerStarted`, another finishes, fired minus started >= 5 s | timer fires at once: "still sleeping expected 0 but was 1" |
+| `exit4` | 4 | attempts 1, 2, 3 at the downstream, one key equal to `(run id, scheduled event id)` | attempt folded into key: three distinct keys |
+| `exit5` | 5 | `state` 0 at every sample, delays between failures 1 to 4 about 1, 2, 4 s (each >= 1.5x the last), one `WorkflowTaskFailed`, fixed worker completes | constant backoff: "1.10 s, 0.98 s, 1.08 s" |
+| `exit6` | extra | worker SIGKILLed with the call in flight; >= 2 calls, exactly one distinct key | attempt folded into key: two distinct keys |
+| `exit7` | extra | server SIGKILLed with kind-3 and kind-0 timer rows pending, restarted; both runs finish, retry ran as attempt 2 | no timer reload at start: both runs hang |
+
+**Five consecutive runs of the whole e2e module** (`cleanTest test`, 11 tests): the first set had `exit1`
+fail in 4 of 5 runs (the other ten passed all five). Not retried away. Cause, from the history printed in
+a failing run (`...WTFailed, WTCompleted, ATScheduled... WTFailed...`): the workflow branched on
+`Math.random()` only, so a replay re-rolled the same branch about half the time, the retry succeeded, the
+failure counter reset and a later task failed again as a new series. The engine was right (each series is
+recorded once, the history valid); the test assumed a random replay always diverges. Fix: the random value
+is also in the activity input (compared by value), so the first replay always diverges. After the fix
+`exit1` passed 8 of 8 alone and the full set passed **5 of 5**, no flakes. The detection mutant was re-run
+against the new scenario and still goes red.
+
+`completeWorkflowTask`, an event landing between the in-flight check and the append (asked to check, not to
+fix): the answer is **dropped**. The append's `next_event_id` condition fails, the server returns 409
+`STALE_TASK`, the worker logs a warning and moves on, and the task stays in flight with nothing pending to
+pick the event up. Nothing is corrupted or lost: after the 10 s task timeout, a `WorkflowTaskTimedOut`, the
+1 s backoff and a redelivery, the successor task (ADR-021) sees the event and the run finishes. The cost is
+about 11 s of latency and an extra failure record per occurrence. Pinned by
+`EventLandsDuringCompletionTest`, a characterisation test that must be changed deliberately if this is fixed.
+The obvious fixes are to re-check and retry the append inside `completeWorkflowTask` while the task is
+still in flight (the worker's commands were computed from an older history, so the server would have to
+schedule the successor, as it already does when events arrive during a task), or to reject early with a
+signal the worker answers by re-polling. Not done.
+
+Not proven here: the schedule-to-start expiry end to end (service level only), and `Workflow.sideEffect` /
+markers (SDK tests only).
+
+Verified: `./gradlew clean test`: 331 tests, 0 failures, 0 skipped (common 87, server 159, sdk 74, examples 11).
 
 ## 2026-12-30 — Phase 2, checkpoint B: review findings fixed (ADR-021)
 

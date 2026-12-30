@@ -4,6 +4,9 @@ import dev.dwe.examples.order.InventoryActivitiesImpl;
 import dev.dwe.examples.order.OrderWorkflow;
 import dev.dwe.examples.order.OrderWorkflowImpl;
 import dev.dwe.examples.order.PaymentActivitiesImpl;
+import dev.dwe.examples.scenario.ScenarioActivitiesImpl;
+import dev.dwe.examples.scenario.ScenarioWorkflow;
+import dev.dwe.examples.scenario.ScenarioWorkflowImpl;
 import dev.dwe.sdk.client.DweClient;
 import dev.dwe.sdk.worker.Worker;
 import dev.dwe.sdk.worker.WorkerOptions;
@@ -20,6 +23,7 @@ import java.util.Map;
  * --downstream=http://localhost:9000   what the charge and reserve activities call
  * --task-queue=orders --worker-id=w1
  * --max-workflow-tasks=N           stop polling for workflow tasks after N (0 = never)
+ * --broken=true                    run the scenario workflow's "fixable" behaviour with its bug
  * </pre>
  *
  * {@code --max-workflow-tasks} is the switch that holds a worker between two workflow tasks. The
@@ -48,7 +52,10 @@ public final class WorkerMain {
                 flags.getOrDefault("task-queue", "orders"),
                 flags.getOrDefault("worker-id", "worker"),
                 options);
+        boolean broken = Boolean.parseBoolean(flags.getOrDefault("broken", "false"));
         worker.registerWorkflow(OrderWorkflow.class, OrderWorkflowImpl::new)
+                .registerWorkflow(ScenarioWorkflow.class, () -> new ScenarioWorkflowImpl(broken))
+                .registerActivities(new ScenarioActivitiesImpl(downstream))
                 .registerActivities(new PaymentActivitiesImpl(downstream))
                 .registerActivities(new InventoryActivitiesImpl(downstream))
                 .start();
