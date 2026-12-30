@@ -22,7 +22,7 @@ import javax.sql.DataSource;
  * (a) fence with {@code FOR KEY SHARE} (ADR-023), (b) the execution row, (c) events and the transfer task.
  * The raw JDBC is deliberate: the order of statements and the transaction boundary are the point.
  */
-public final class HistoryStore {
+public class HistoryStore { // not final: the sim decorates it to record committed writes (RecordingHistoryStore)
 
     private static final String UNIQUE_VIOLATION = "23505";
 

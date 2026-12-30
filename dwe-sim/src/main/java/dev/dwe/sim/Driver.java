@@ -159,6 +159,7 @@ public final class Driver {
         all.addAll(sampled.values());
         all.addAll(Invariants.all(snapshot, expected));
         all.addAll(Invariants.effectOncePerKey(snapshot, downstream.calls()));
+        all.addAll(Invariants.fencingSound(cluster.writeLog().writes()));
         if (options.rules() != null) {
             all.removeIf(v -> !options.rules().contains(v.rule()) && !v.rule().equals("SIM"));
         }

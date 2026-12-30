@@ -8,6 +8,7 @@ import dev.dwe.server.timer.TimerProcessor;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
+import dev.dwe.sim.check.WriteLog;
 import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.boot.WebApplicationType;
@@ -75,6 +76,10 @@ public final class SimCluster implements AutoCloseable {
             return clock;
         }
 
+        public dev.dwe.server.history.HistoryStore history() {
+            return context.getBean(dev.dwe.server.history.HistoryStore.class);
+        }
+
         public dev.dwe.server.matching.MatchingService matching() {
             return context.getBean(dev.dwe.server.matching.MatchingService.class);
         }
@@ -94,6 +99,34 @@ public final class SimCluster implements AutoCloseable {
     private final DataSource dataSource;
     private final Options options;
     private SeededIds seededIds;
+    private WriteLog writeLog;
+
+    /** Wraps each server's DataSource (commit reporting) and replaces its HistoryStore with the recording one. */
+    private static final class Wiring implements org.springframework.beans.factory.config.BeanPostProcessor {
+        private final WriteLog log;
+        private DataSource wrapped;
+
+        Wiring(WriteLog log) {
+            this.log = log;
+        }
+
+        @Override
+        public Object postProcessAfterInitialization(Object bean, String name) {
+            if (bean instanceof DataSource ds && !(bean instanceof SimDataSource)) {
+                wrapped = new SimDataSource(ds, log);
+                return wrapped;
+            }
+            if (bean != null && bean.getClass() == dev.dwe.server.history.HistoryStore.class) {
+                return new RecordingHistoryStore(wrapped, log);
+            }
+            return bean;
+        }
+    }
+
+    /** Every history write that committed since the last reset, in commit order, with the range id its writer held. */
+    public WriteLog writeLog() {
+        return writeLog;
+    }
 
     private SimCluster(DataSource dataSource, Options options) {
         this.dataSource = dataSource;
@@ -105,6 +138,7 @@ public final class SimCluster implements AutoCloseable {
         SeededIds seeded = options.idsOverride() == null ? new SeededIds(options.seed()) : null;
         IdSource ids = seeded != null ? seeded : options.idsOverride();
         SimCluster cluster = null;
+        WriteLog writeLog = new WriteLog();
         try {
             for (int i = 0; i < options.servers(); i++) {
                 VirtualClock virtual = new VirtualClock();
@@ -117,10 +151,13 @@ public final class SimCluster implements AutoCloseable {
                             c.registerBean("clock", Clock.class, () -> engineClock);
                             c.registerBean("idSource", IdSource.class, () -> ids);
                             c.registerBean("ticker", dev.dwe.server.config.Ticker.class, () -> ticker);
+                            c.registerBean("simWiring", org.springframework.beans.factory.config.BeanPostProcessor.class,
+                                    () -> new Wiring(writeLog));
                         })
                         .run(args(properties(pg, options, i)));
                 if (cluster == null) {
                     cluster = new SimCluster(ctx.getBean(DataSource.class), options);
+                    cluster.writeLog = writeLog;
                     cluster.seededIds = seeded;
                     new JdbcTemplate(cluster.dataSource).execute(SimDatabase.RESET);
                 }
@@ -203,6 +240,7 @@ public final class SimCluster implements AutoCloseable {
     public void reset(long seed) {
         servers.forEach(s -> s.shards().stop());
         new JdbcTemplate(dataSource).execute(SimDatabase.RESET);
+        writeLog.clear();
         if (seededIds != null) {
             seededIds.reseed(seed);
         }

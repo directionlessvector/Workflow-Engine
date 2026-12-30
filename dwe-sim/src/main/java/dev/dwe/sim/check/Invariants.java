@@ -351,6 +351,41 @@ public final class Invariants {
         return v;
     }
 
+    // ------------------------------------------------------------------ I5
+
+    /**
+     * Fencing soundness over the writes that committed, in commit order. (1) On one shard the range id of a committed write
+     * never goes below one already committed: a lower one means an owner that had been fenced out still got a write
+     * through. (2) Two different range ids never commit overlapping event ids of one run.
+     */
+    public static List<Violation> fencingSound(List<WriteLog.Write> writes) {
+        List<Violation> v = new ArrayList<>();
+        Map<Integer, WriteLog.Write> highest = new java.util.HashMap<>();
+        Map<UUID, List<WriteLog.Write>> byRun = new java.util.LinkedHashMap<>();
+        for (WriteLog.Write w : writes) {
+            WriteLog.Write top = highest.get(w.shardId());
+            if (top != null && w.rangeId() < top.rangeId()) {
+                v.add(new Violation("I5", w.workflowId(), w.runId(), "write #" + w.order() + " (" + w.kind() + ") committed on shard "
+                        + w.shardId() + " with range " + w.rangeId() + " after write #" + top.order() + " committed with range " + top.rangeId()));
+            }
+            if (top == null || w.rangeId() > top.rangeId()) {
+                highest.put(w.shardId(), w);
+            }
+            if (w.firstEventId() >= 0) {
+                List<WriteLog.Write> earlier = byRun.computeIfAbsent(w.runId(), k -> new ArrayList<>());
+                for (WriteLog.Write e : earlier) {
+                    if (e.rangeId() != w.rangeId() && e.firstEventId() <= w.lastEventId() && w.firstEventId() <= e.lastEventId()) {
+                        v.add(new Violation("I5", w.workflowId(), w.runId(), "ranges " + e.rangeId() + " and " + w.rangeId()
+                                + " committed overlapping event ids " + e.firstEventId() + ".." + e.lastEventId() + " and "
+                                + w.firstEventId() + ".." + w.lastEventId()));
+                    }
+                }
+                earlier.add(w);
+            }
+        }
+        return v;
+    }
+
     // ------------------------------------------------------------------ O1
 
     /** Each run ends in the status and result its seeded plan predicts. */
