@@ -24,13 +24,38 @@ public record Snapshot(
 
     public record TimerRow(int shardId, long taskId, Instant fireAt, String workflowId, UUID runId, int kind) {}
 
+    /** Everything, read as of one instant. */
     public static Snapshot load(DataSource ds) {
+        return read(ds, false);
+    }
+
+    /** Only the RUNNING runs and their histories (plus the live outbox and timer rows), as of one instant: cheap enough to take mid-run. */
+    public static Snapshot loadRunning(DataSource ds) {
+        return read(ds, true);
+    }
+
+    /** One read-only REPEATABLE READ transaction, so the runs, histories, outbox and timers are one consistent point. */
+    private static Snapshot read(DataSource ds, boolean runningOnly) {
+        var tx = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds));
+        tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        tx.setReadOnly(true);
+        return tx.execute(status -> readNow(ds, runningOnly));
+    }
+
+    private static Snapshot readNow(DataSource ds, boolean runningOnly) {
         JdbcTemplate jdbc = new JdbcTemplate(ds);
+        String where = runningOnly ? " WHERE state = 0" : "";
         List<RunRow> runs = jdbc.query(
-                "SELECT shard_id, workflow_id, run_id, state FROM workflow_executions ORDER BY shard_id, workflow_id, run_id",
+                "SELECT shard_id, workflow_id, run_id, state FROM workflow_executions" + where + " ORDER BY shard_id, workflow_id, run_id",
                 (rs, i) -> new RunRow(rs.getInt(1), rs.getString(2), rs.getObject(3, UUID.class), rs.getInt(4)));
         Map<UUID, List<Event>> history = new LinkedHashMap<>();
-        jdbc.query("SELECT run_id, payload::text FROM history_events ORDER BY shard_id, workflow_id, run_id, event_id", rs -> {
+        String events = runningOnly
+                ? "SELECT h.run_id, h.payload::text FROM history_events h JOIN workflow_executions e"
+                        + " ON e.shard_id = h.shard_id AND e.workflow_id = h.workflow_id AND e.run_id = h.run_id AND e.state = 0"
+                        + " ORDER BY h.shard_id, h.workflow_id, h.run_id, h.event_id"
+                : "SELECT run_id, payload::text FROM history_events ORDER BY shard_id, workflow_id, run_id, event_id";
+        jdbc.query(events, rs -> {
             try {
                 history.computeIfAbsent(rs.getObject(1, UUID.class), k -> new ArrayList<>())
                         .add(DweJson.mapper().readValue(rs.getString(2), Event.class));

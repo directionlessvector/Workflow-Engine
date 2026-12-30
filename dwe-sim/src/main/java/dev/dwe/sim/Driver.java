@@ -44,19 +44,27 @@ import java.util.UUID;
  */
 public final class Driver {
 
-    /** {@code rules} limits which rules are reported (null = all); used to show one check catching a bug alone. */
-    public record Options(long seed, int workflows, boolean keepTrace, Set<String> rules) {
+    /**
+     * {@code rules} limits which rules are reported (null = all); used to show one check catching a bug alone.
+     * {@code betweenSteps}, if set, is called with the step count after every step and before any sampling: a test seam
+     * for tampering with the database for exactly one step.
+     */
+    public record Options(long seed, int workflows, boolean keepTrace, Set<String> rules, java.util.function.IntConsumer betweenSteps) {
 
         public Options(long seed, int workflows) {
-            this(seed, workflows, false, null);
+            this(seed, workflows, false, null, null);
         }
 
         public Options withTrace() {
-            return new Options(seed, workflows, true, rules);
+            return new Options(seed, workflows, true, rules, betweenSteps);
         }
 
         public Options onlyRules(String... names) {
-            return new Options(seed, workflows, keepTrace, Set.of(names));
+            return new Options(seed, workflows, keepTrace, Set.of(names), betweenSteps);
+        }
+
+        public Options betweenSteps(java.util.function.IntConsumer hook) {
+            return new Options(seed, workflows, keepTrace, rules, hook);
         }
     }
 
@@ -75,6 +83,8 @@ public final class Driver {
 
     private static final Duration WORKFLOW_TASK_TIMEOUT = Duration.ofSeconds(10); // dwe.workflow-task.timeout default
     private static final int SLOW_WORKER_PERCENT = 12;
+    /** Mid-run sampling cadence (steps); read-only, so it does not change a run. */
+    private static final int SAMPLE_EVERY = Integer.getInteger("dwe.sim.sampleEvery", 50);
     private static final PollTaskRequest POLL = new PollTaskRequest(SimWorkflow.TASK_QUEUE, "sim-worker");
     private static final Duration[] ADVANCES = {
         Duration.ofMillis(100), Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(3), Duration.ofSeconds(10),
@@ -96,6 +106,7 @@ public final class Driver {
     private final Map<String, Integer> ops = new TreeMap<>();
     private final Map<String, Integer> rejected = new TreeMap<>();
     private final List<Violation> violations = new ArrayList<>();
+    private final Map<String, Violation> sampled = new LinkedHashMap<>(); // mid-run findings: first sighting only
     private final MessageDigest traceDigest = sha256();
     private final List<String> trace = new ArrayList<>();
     private final Deque<String> tail = new ArrayDeque<>();
@@ -132,8 +143,11 @@ public final class Driver {
             step();
             opNanos.merge(lastOp, System.nanoTime() - t0, Long::sum);
             steps++;
-            if (steps % 50 == 0) {
-                violations.addAll(Invariants.singleLiveRun(liveRuns()));
+            if (options.betweenSteps() != null) {
+                options.betweenSteps().accept(steps);
+            }
+            if (steps % SAMPLE_EVERY == 0) {
+                sampleMidRun();
             }
         }
         if (quiescent) {
@@ -141,6 +155,7 @@ public final class Driver {
         }
         Snapshot snapshot = Snapshot.load(cluster.dataSource());
         List<Violation> all = new ArrayList<>(violations);
+        all.addAll(sampled.values());
         all.addAll(Invariants.all(snapshot, expected));
         if (options.rules() != null) {
             all.removeIf(v -> !options.rules().contains(v.rule()) && !v.rule().equals("SIM"));
@@ -488,11 +503,17 @@ public final class Driver {
         return n == null ? 0 : n;
     }
 
-    private Snapshot liveRuns() {
-        var runs = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).query(
-                "SELECT shard_id, workflow_id, run_id, state FROM workflow_executions WHERE state = 0",
-                (rs, i) -> new Snapshot.RunRow(rs.getInt(1), rs.getString(2), rs.getObject(3, UUID.class), rs.getInt(4)));
-        return new Snapshot(runs, Map.of(), List.of(), List.of());
+    /**
+     * I7 and I4 can be true only for an instant, and at quiescence no run is RUNNING, so both are read between steps:
+     * one consistent snapshot of the RUNNING runs. Reads only: it never changes what the run does.
+     */
+    private void sampleMidRun() {
+        Snapshot live = Snapshot.loadRunning(cluster.dataSource());
+        violations.addAll(Invariants.singleLiveRun(live));
+        for (Violation x : Invariants.noLostWorkflow(live)) {
+            sampled.putIfAbsent(x.rule() + "|" + x.workflowId() + "|" + x.runId() + "|" + x.detail(),
+                    new Violation(x.rule(), x.workflowId(), x.runId(), x.detail() + " [seen at step " + steps + "]"));
+        }
     }
 
     private static String describe(TaskToken t) {
