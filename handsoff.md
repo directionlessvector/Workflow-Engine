@@ -3,17 +3,16 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (Phase 4 checkpoint S1 built, stopped at STOP S1 for review)
+**Last updated:** 2026-12-30 (Phase 4 checkpoint S2a built, stopped at STOP S2a for review)
 
 ## What we are doing
-Phase 4 checkpoint S1 is built: the sim no longer depends on real time (ADR-028 amendment), the seeded driver runs workflows with poll and answer as separate steps and tasks in flight,
-checkers I1 I3 I4 I6 I7 and outcome check O1 are written and each was seen red, and the planted-bug seeds are recorded in `docs/07-progress.md`. Plan: `docs/superpowers/plans/2026-12-30-phase-4.md` ("S1 as built").
+S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now checks attempts per activity, the driver plans LATE and DUPLICATE answers (accepted = `STALE` violation), I4 and I7 are sampled mid-run, I2 (CountingDownstream) exists, and a rare planted bug (`stale-attempt-accepted`, 23 of 100 seeds at 10 workflows) is recorded with a double-run proof. No engine code changed. Numbers: `docs/07-progress.md`. Plan: "S2a as built". S2b (faults, I5, clock skew, ADR-030 clamp) is NOT started.
 
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.
 - `dwe-server` seams: `Ticker`, `IdSource`, `dwe.shard.background`; scan comparison `<=`.
 - Findings for you: I4 cannot see a lost activity outbox row (a schedule-to-start timer always exists), only O1 can; I1's double-terminal form has no planted bug that reaches it; cost 17.6 ms per workflow measured.
-- Next: your review of S1. Then S2 (faults, I2/I5 recorders, I6 red then ADR-030 clamp) only after approval.
+- Next: your review of S2a. Then S2b (faults, I5 recorder, I6 red under clock skew, ADR-030 clamp) only after approval.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
@@ -29,10 +28,12 @@ checkers I1 I3 I4 I6 I7 and outcome check O1 are written and each was seen red, 
 - Phase 3 checkpoint C and review fixes, head `ae29d36`: `7739832` multi-seed, `760e6ab` forward deadline, `7230bae` C1, `47619f8` C2, `0579b8d` C3, `99055e0` C4,
 - Phase 3 closed in the docs (`e7004f0`, ADR-027). Phase 4 plan `acc242c`, approved changes `7d5ac29`.
 - Phase 4 S0 `f6ddf58` (seams, `dwe-sim`, fingerprint, ADR-028/029). S1: `81acaf6` no wall-clock dependence, `d6efbba` driver and checkers, `b1e0c4e` review fixes, `2f5d746` docs.
-  Full suite 487 green (common 88, server 244, sdk 84, examples 17, sim 54), one run. 17.6 ms per workflow measured at 1,000 workflows.
+  S2a `fee0ddd` O1 attempts, `71114e8` past-deadline characterisation, `21854f3` LATE/DUPLICATE, `ec9e83d` mid-run I4, `8f681b0` rare plant, `dfabd90` I2, then docs. Full suite 509 green (7 m 1 s); an earlier run failed on a Testcontainers Ryuk connection error (environment, not rerun away: server alone then passed, full run repeated).
+  S1 suite: 487 green (common 88, server 244, sdk 84, examples 17, sim 54), one run. 17.6 ms per workflow measured at 1,000 workflows.
 
 ## Not done / open
-- S1 open items: I4 is checked only on the final snapshot (sample it mid-run in S2); planted-bug seeds are recorded in `07-progress.md` but are not regression tests until S3;
+- S2a open items: I4's timer check accepts any activity timer of the run for any open activity (needs `startedEventId` on `TimerRow`, edits existing tests); `Expected.completed(String)` has an empty activity list; `plant.py` SIGTERM can race a child Gradle; late-answer-applied is not caught by STALE (only a SIM finding); activity-row-skipped still not caught by I4. Ryuk failure cause unknown.
+- S1 open items (I4 mid-run now done): planted-bug seeds are recorded in `07-progress.md` but are not regression tests until S3;
   `OwnerDirectory` still reads real nanos (the sim never reaches it); I1's double-terminal form has no planted bug; the 10,000-workflow run has not been done; no failover in the sim yet.
 - S2 starts with I6 shown red under clock skew, then ADR-030 (clamp, and it must say the clamp does not stop a skewed clock firing a timer early).
 - Checkpoint A e2e flake ("server did not become healthy", 1 run): probable cause found in C, a harness port that VS Code's helper already listened on (wildcard bind succeeds on macOS). Harness now probes ports. Not proven to be the A cause.
@@ -57,4 +58,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user to review S1. Do not start S2 unasked. Commits after `9b448ff` are not pushed.
+Wait for the user to review S2a. Do not start S2b unasked. Commits after `9b448ff` are not pushed.

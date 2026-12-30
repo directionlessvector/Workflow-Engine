@@ -114,6 +114,26 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 4 checkpoint S2a: O1 attempts, late and duplicate answers, mid-run I4, a rare planted bug, I2
+
+Built (all in `dwe-sim`; no engine code changed: `git diff c52ec72 HEAD -- dwe-server dwe-common dwe-sdk` is empty; no existing test edited):
+- **O1 counts attempts.** `Expected` carries per-activity attempts (first OK-or-DUPLICATE attempt, else maxAttempts; nothing after the failing step). History records one `ActivityTaskStarted` per activity, appended with the outcome, carrying the attempt that ended it; retries append nothing. So history can show the attempt number, not a count of Started events. Corrupt-data tests red first: extra attempt, missing activity, activity after the failing step, double schedule.
+- **What the engine does with an answer past its deadline but before the timer fired: it accepts it.** `ActivityService.requireAttempt` checks state and attempt, never the clock, and the completion cancels the timeout timer. After the timer fires the same answer is refused (`StaleTaskException`), also when the next attempt is already STARTED. Pinned by `AnswerAfterDeadlineTest`; not changed.
+- **LATE and DUPLICATE behaviours** planned from the seed. LATE answers only after the deadline and after the engine row moved on; 60% of them wait until the next attempt is in flight (about 36 per 500 workflows, 2x3). DUPLICATE repeats an accepted answer later. An accepted late/duplicate answer is rule `STALE`; any non-stale exception is `SIM`. Held answers are drained after quiescence and must all be refused.
+- **I4 and I7 sampled every 50 steps** from one read-only REPEATABLE READ snapshot of the RUNNING runs (`Snapshot.loadRunning`). Needed because at quiescence nothing is RUNNING, so a final-snapshot I4 is vacuous. Red first with a workflow-task row hidden for one step.
+- **I2** (`CountingDownstream`, `Invariants.effectOncePerKey`): two keys for one scheduled activity; an effect for a key with no `ActivityTaskScheduled`; a completed activity whose key never reached the downstream. Repeats of one key are redeliveries (about 41-60 per 100 workflows), not violations.
+
+Measured (Apple M4, Java 21, PostgreSQL 16 container, 2 servers x 3 shards, 100 workflows per seed):
+- Cost per workflow: 18.5 ms before mid-run sampling (seeds 1-5, one run), 20.0 ms with sampling every 50 steps (same seeds, one run; a 30-seed run gave 18.6), 24.1 ms sampling every 10 steps. Differences of 1-2 ms are within run-to-run noise; I did not repeat them.
+- Fault-free: seeds 1-30 x 100 workflows, 3,013 runs, 0 violations (I4 included, so no checker-or-engine question arose).
+- **Rare planted bug** `stale-attempt-accepted` (completion trusts the row's current attempt: `requireAttempt` no longer compares it, and `complete` closes the row's attempt instead of the token's). Removing only the `requireAttempt` check (`attempt-check-removed`) is **not caught** in 10 seeds: the row update `WHERE state = ? AND attempt = ?` still refuses it (defence in depth). At 100 workflows per seed the two-layer bug fails seed 1 (and most seeds). Tuned workflows per seed, engine untouched: 10 workflows, seeds 1-100, **23 of 100 seeds fail, first failing seed 1** (seeds 1,8,11,17,19,27,36,40,42,43,46,47,52,55,57,59,60,63,69,74,75,87,92); 5 workflows: 24 of 100 (first 4). Seed 1, 10 workflows, run twice in two separate JVMs and containers: identical fingerprint `d728ce6b06a47e2a62833d631002df1e6187eb5252747596c027869b2f3c9604`, identical trace hash `86c7679824b126d9c5d3989b51869dbbf3adc0c0a6e12b582f285c1fa72093c7`, identical violations (2 STALE, 3 O1); only the timing line differed.
+- Planted matrix (seeds 1-10, 100 workflows, one checker at a time): workflow-task-row-skipped I4 / I1 / O1 seed 1; activity-row-skipped O1 seed 1, **I4 not caught**; timer-fired-without-start I3 seed 1; running-index-dropped I7 seed 1; late-answer-applied I3 seed 3, STALE rule not caught (a SIM finding at seed 5 instead); stale-attempt-accepted STALE and O1 seed 1; attempt-folded-into-key I2 seed 1; attempt-check-removed STALE not caught (masked, see above).
+- Full suite: **509 tests, 0 failed** (common 88, server 244, sdk 84, examples 17, sim 76), 7 m 1 s, one run. **An earlier full run failed**: 183 server tests errored with `Could not connect to Ryuk at localhost:65111` (Testcontainers reaper unreachable, an environment fault; the sim module then did not run). `:dwe-server:test` alone then passed (exit 0, 1 m 47 s) and the full run was repeated green. I did not find why Ryuk was unreachable; it happened once in this session, after the plant matrix had run many short JVMs.
+
+Review (subagent, read-only): no Critical or Important findings. Minor, not fixed: I4's timer check accepts any activity timer of the run for any open activity (can miss, never false-positive; fixing it needs a `startedEventId` on `TimerRow`, which edits existing I4 tests); `Expected.completed(String)`/`failed()` carry an empty activity list (a trap if used for runs with activities); `plant.py` can race a child Gradle on SIGTERM. Two assumptions were written as comments.
+
+Next: S2b (faults, I5, I6 red under clock skew, then ADR-030 and the clamp) only after review.
+
 ## 2026-12-30 — Phase 4 checkpoint S1: wall-clock removal, seeded driver, checkers, planted bugs
 
 Built:
