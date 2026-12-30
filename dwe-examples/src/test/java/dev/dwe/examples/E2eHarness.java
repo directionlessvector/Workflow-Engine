@@ -37,10 +37,10 @@ final class E2eHarness implements AutoCloseable {
     private final List<Process> processes = new ArrayList<>();
     private final Path logDir;
     private final DweClient client;
-    private final URI serverUri;
-    private final List<String> serverCommand;
+    private final List<URI> serverUris = new ArrayList<>();
+    private final List<List<String>> serverCommands = new ArrayList<>();
+    private final List<Process> serverProcesses = new ArrayList<>();
     private final Duration serverPollTimeout;
-    private Process server;
     private int serverStarts;
 
     E2eHarness(Duration serverPollTimeout) throws Exception {
@@ -49,40 +49,65 @@ final class E2eHarness implements AutoCloseable {
 
     /** {@code extraServerArgs} are Spring properties such as {@code --dwe.shard.lease-ttl=8s}. */
     E2eHarness(Duration serverPollTimeout, List<String> extraServerArgs) throws Exception {
+        this(serverPollTimeout, extraServerArgs, Integer.getInteger("dwe.test.servers", 1));
+    }
+
+    /** {@code servers} server processes over one database; workers and {@link #client()} start from server 0. */
+    E2eHarness(Duration serverPollTimeout, List<String> extraServerArgs, int servers) throws Exception {
         this.serverPollTimeout = serverPollTimeout;
         postgres.start();
         downstream = new CountingDownstream();
         logDir = Files.createDirectories(Path.of("build", "e2e-logs"));
-        int port = freePort();
-        serverUri = URI.create("http://127.0.0.1:" + port);
-        List<String> command = new ArrayList<>(List.of(java(), "-Xmx256m", "-jar", serverJar(),
-                "--server.port=" + port,
-                "--spring.datasource.url=" + postgres.getJdbcUrl(),
-                "--spring.datasource.username=" + postgres.getUsername(),
-                "--spring.datasource.password=" + postgres.getPassword(),
-                "--dwe.matching.poll-timeout=" + serverPollTimeout.toMillis() + "ms",
-                // Phase 3: every end-to-end test runs on several shards unless the run says otherwise
-                "--dwe.shard.count=" + System.getProperty("dwe.test.shard-count", "4")));
-        command.addAll(extraServerArgs);
-        serverCommand = List.copyOf(command);
-        startServer();
-        client = new DweClient(serverUri, Duration.ofSeconds(30));
+        for (int i = 0; i < servers; i++) {
+            int port = freePort();
+            URI uri = URI.create("http://127.0.0.1:" + port);
+            List<String> command = new ArrayList<>(List.of(java(), "-Xmx256m", "-jar", serverJar(),
+                    "--server.port=" + port,
+                    "--dwe.server.address=" + uri,
+                    "--spring.datasource.url=" + postgres.getJdbcUrl(),
+                    "--spring.datasource.username=" + postgres.getUsername(),
+                    "--spring.datasource.password=" + postgres.getPassword(),
+                    "--dwe.matching.poll-timeout=" + serverPollTimeout.toMillis() + "ms",
+                    // Phase 3: every end-to-end test runs on several shards unless the run says otherwise
+                    "--dwe.shard.count=" + System.getProperty("dwe.test.shard-count", "4"),
+                    "--dwe.cluster.size=" + servers));
+            command.addAll(extraServerArgs);
+            serverUris.add(uri);
+            serverCommands.add(List.copyOf(command));
+            serverProcesses.add(null);
+        }
+        for (int i = 0; i < servers; i++) {
+            launchServer(i);
+        }
+        for (int i = 0; i < servers; i++) {
+            awaitHealthy(i);
+        }
+        client = new DweClient(serverUris.get(0), Duration.ofSeconds(30));
     }
 
-    private void startServer() throws Exception {
-        server = launch("server-" + serverUri.getPort() + "-" + (++serverStarts), serverCommand);
-        awaitHealthy();
+    private void launchServer(int index) throws IOException {
+        serverProcesses.set(index, launch("server-" + serverUris.get(index).getPort() + "-" + (++serverStarts), serverCommands.get(index)));
+    }
+
+    int servers() {
+        return serverUris.size();
     }
 
     /** SIGKILL: no shutdown hook runs, the lease is not released, in-memory state is gone. */
     void killServer() throws InterruptedException {
-        server.destroyForcibly();
-        server.waitFor();
+        serverProcesses.get(0).destroyForcibly();
+        serverProcesses.get(0).waitFor();
+    }
+
+    /** A client whose seed server is {@code index}. */
+    DweClient clientFor(int index) {
+        return new DweClient(serverUris.get(index), Duration.ofSeconds(30));
     }
 
     /** A new server process on the same port and database. It may wait for the dead one's lease to lapse. */
     void restartServer() throws Exception {
-        startServer();
+        launchServer(0);
+        awaitHealthy(0);
     }
 
     /** How long a killed process's abandoned long poll can still be registered with the server. */
@@ -103,7 +128,7 @@ final class E2eHarness implements AutoCloseable {
         List<String> command = new ArrayList<>(List.of(java(), "-Xmx128m",
                 "-cp", System.getProperty("dwe.worker.classpath"),
                 "dev.dwe.examples.WorkerMain",
-                "--server=" + serverUri,
+                "--server=" + serverUris.get(0),
                 "--downstream=" + downstream.uri(),
                 "--task-queue=orders",
                 "--worker-id=" + workerId,
@@ -162,7 +187,9 @@ final class E2eHarness implements AutoCloseable {
         return p;
     }
 
-    private void awaitHealthy() throws Exception {
+    private void awaitHealthy(int index) throws Exception {
+        URI serverUri = serverUris.get(index);
+        Process server = serverProcesses.get(index);
         HttpClient http = HttpClient.newHttpClient();
         long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
         String last = "no response";

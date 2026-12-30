@@ -113,6 +113,39 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 3 checkpoint B: two servers, routing and discovery
+
+Built (commits `eb7ce42`, `0844299`, `13f6c19`, `9852b29`, `ccba255` and the B4 commit):
+- Review fixes: the `theFenceIsASharedLock...` probe is `FOR SHARE NOWAIT` again (it was a no-op against a `FOR NO KEY UPDATE` fence;
+  shown green before and red after); a new lease's self-fence is timed from before the acquire, not after the shard loaded
+  (`aSlowLoadDoesNotPushTheSelfFencePastTheLeaseExpiry`).
+- B1: `shards.owner_address` (V3), `acquire` records it, `OwnerDirectory` (live leases only, cached, invalidated on failure).
+- B2: `ShardForwarder` (one hop, `X-DWE-Forwarded`, 421 `NOT_SHARD_OWNER`, one re-read and retry, 503 `SHARD_UNAVAILABLE` + `Retry-After`),
+  routed by the token's shard for complete/fail, history read by any server. Decided on the local ownership flag. ADR-024. `ForwardingTest` (10, two
+  real Spring contexts on one database).
+- B3: `GET /internal/topology`; the worker reads it, polls every owner, answers each task to the owner it came from, re-reads on a failed poll, and falls
+  back to its seed server when there is no topology; `maxWorkflowTasks` counts across all owners; `DweClient.startWorkflow` retries 503 with one
+  request id (chosen by the client when the caller gave none). `TopologyTest` (2), `TopologyPollingTest` (7).
+- B4: `E2eHarness` runs N server processes (`-Ddwe.test.servers`, default 1); `TwoServerTest`; `Phase2ExitTest` exits 1 to 6 on two servers
+  (exit 7, a server kill, is skipped when there are two servers: that is failover, checkpoint C).
+
+Measured:
+- Full suite: common 87, server 218, sdk 81, examples 12; 0 failures, 0 skipped (the two-server exit run skips exit 7 by design).
+- `Phase2ExitTest` + `TwoServerTest` with two servers: 5 of 5 consecutive runs green (8 tests, 1 skipped each). The logs show two servers with two shards each.
+- Not measured: forwarding latency, throughput.
+
+Broken / in flight:
+- A flake in the full server suite, found and fixed: a Spring `ShardManager` started by one test class kept running its background loops and, once its renewal
+  failed against the truncated table, re-acquired the freshly bootstrapped shard in a later class (`OwnerDirectoryTest` saw an empty acquire). `DbTest` now stops it
+  before resetting. `DbTestIsolationTest` reproduces it (red without the stop). Edited test infrastructure, see the report.
+- The e2e start-up health flake from checkpoint A did not recur in these runs (5 + 1 full e2e runs); its cause is still unknown.
+- Forwarding and polls use `localhost`/`127.0.0.1` addresses; real addresses (service discovery, TLS) are not designed.
+- `dwe.cluster.size` is configuration; a server started with the wrong size splits shards wrongly for one TTL.
+- Failover, reload timing, the transfer scan and the split-brain test are checkpoint C and have not been started.
+
+Next:
+- Review checkpoint B. Then checkpoint C. Not started.
+
 ## 2026-12-30 — Phase 3 checkpoint A: shards and leases inside one process
 
 Built (commits `d04e299`, `402be88`, `e88d25e`, `36a75aa` and the A5 commit; plan `2026-12-30-phase-3.md`):

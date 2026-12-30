@@ -27,8 +27,13 @@ public abstract class DbTest {
     @Autowired
     protected JdbcTemplate jdbc;
 
+    /** A server an earlier test started keeps acquiring and renewing in the background: stop it before the tables are reset. */
+    @Autowired
+    private dev.dwe.server.shard.ShardManager leftoverServer;
+
     @BeforeEach
     void resetDatabase() {
+        leftoverServer.stop();
         jdbc.execute("TRUNCATE history_events, transfer_tasks, timer_tasks, activity_state,"
                 + " workflow_executions, shards");
     }

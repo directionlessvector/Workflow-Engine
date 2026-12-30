@@ -17,6 +17,7 @@ tasks.test {
         systemProperty("dwe.server.libs", serverLibs.get().asFile.path)
         systemProperty("dwe.worker.classpath", workerClasspath.asPath)
         System.getProperty("dwe.test.shard-count")?.let { systemProperty("dwe.test.shard-count", it) }
+        System.getProperty("dwe.test.servers")?.let { systemProperty("dwe.test.servers", it) }
     }
     testLogging {
         showStandardStreams = false

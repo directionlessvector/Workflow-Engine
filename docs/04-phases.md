@@ -172,7 +172,8 @@ allowed to expire before the next worker starts; that wait is a precondition, ne
 **Status (2026-12-30).** Checkpoint A of `docs/superpowers/plans/2026-12-30-phase-3.md` is built: the `FOR KEY SHARE`
 fence with a `FOR UPDATE` acquire (ADR-023), a renewal loop with the self-fence, FNV-1a routing over a fixed shard
 count and fair share (ADR-022), relinquishing a lost shard (ADR-025), and the Phase 2 end-to-end tests on four shards.
-No exit criterion below is met yet: they need a second server (checkpoint B) and failover (checkpoint C).
+Checkpoint B is built too: two servers over one database, forwarding to the shard owner, worker polling by topology (ADR-024),
+and `Phase2ExitTest` exits 1 to 6 on a two-server cluster. No exit criterion below is met yet: they need failover (checkpoint C).
 
 **Exit criteria.**
 1. **The split-brain test.** `SIGSTOP` the shard owner, let a second process acquire

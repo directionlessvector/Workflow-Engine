@@ -221,6 +221,8 @@ class Phase2ExitTest {
     @Test
     @Timeout(240)
     void exit7_killingTheServerWithAnActivityRetryAndAUserTimerPendingLosesNeitherAfterARestart() throws Exception {
+        // With two servers a kill is a failover, not a restart: that is Phase 3 checkpoint C, tested there.
+        org.junit.jupiter.api.Assumptions.assumeTrue(harness.servers() == 1, "single-server restart scenario");
         harness.startWorker("w1", 0);
         UUID retrying = harness.startScenario("retry-1", new Scenario("retryLater", 4));
         UUID sleeping = harness.startScenario("sleep-2", new Scenario("sleep", 4));

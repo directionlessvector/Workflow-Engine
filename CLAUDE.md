@@ -206,7 +206,7 @@ Verify with `graphify importers` rather than by reading import blocks.
 
 ## 8. Current focus
 
-Phases 0 to 2 are built and accepted. Phase 3 is in progress: checkpoint A (shards and leases inside one process,
-ADR-022/023/025) is built and awaits the user's review; checkpoints B (two servers), C (failover, exit criteria) and
-optional D (Kafka) have not started. The plan is `docs/superpowers/plans/2026-12-30-phase-3.md`; `handsoff.md` at the repo
+Phases 0 to 2 are built and accepted. Phase 3 is in progress: checkpoints A (shards and leases in one process, ADR-022/023/025) and
+B (two servers, forwarding, topology, ADR-024) are built and await the user's review; C (failover, transfer scan, split-brain test)
+and optional D (Kafka) have not started. The plan is `docs/superpowers/plans/2026-12-30-phase-3.md`; `handsoff.md` at the repo
 root says where the last session stopped. The graph exists (`graphify-out/`); run `graphify update .` after code changes.
