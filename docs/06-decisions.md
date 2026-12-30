@@ -657,3 +657,31 @@ and removing the pre-check. The Phase 1 negative controls in `ShardFencingTest` 
 - *Lengthen the TTL or retry renewals harder.* Hides the wait instead of removing it (invariant 8).
 
 **Consequence.** No §1 invariant is weakened. Invariant 2 holds by the same mechanism with a narrower lock mode.
+
+## ADR-022 — Routing by FNV-1a, a fixed shard count, and fair share for one TTL
+
+**Status:** accepted 2026-12-30 (Phase 3, checkpoint A3).
+
+**Routing.** `shard = Long.remainderUnsigned(fnv1a64(utf8(workflow_id)), N)`. The function is pinned by test vectors
+computed independently of the Java code (N = 4 and 512, including a hash with the top bit set and a non-ASCII id).
+`N` (`dwe.shard.count`) is fixed for the life of the data: a different `N` puts stored workflows on the wrong shard,
+so `ShardBootstrap` refuses to start when the table already holds a different number of rows (`ShardCountMismatchException`).
+
+**Fair share.** For one lease TTL after `ShardManager.start`, a server holds at most `ceil(N / dwe.cluster.size)`
+shards, counting unowned *and* expired ones. After that window there is no cap, so a lone survivor takes everything.
+The window is measured on the server's monotonic clock from its own start.
+A full restart is the case this exists for: every lease has expired, every server sees every shard as acquirable, and without
+the cap the quickest takes all of them. Tests: `twoFreshServersSplitTheShards`, `aFullRestartStillSplitsTheShards`,
+`aLoneServerEndsUpOwningEverything`, `aSurvivorAbsorbsADeadPeersShardsAfterItsWindow`.
+
+**Rejected.**
+- *`String.hashCode() % N`.* Specified only for Java strings, weak low bits, and a negative remainder to remember.
+- *Consistent hashing / virtual nodes for a changeable N.* Moving workflows between shards means moving history; out of scope
+  for this project, and the fixed count makes the failure (a wrong `N`) loud instead of silent.
+- *A cap on unowned shards only.* After a full restart every shard is expired, not unowned, so the cap would not apply
+  at the moment it matters.
+- *A permanent cap, with rebalancing when a peer returns.* Rebalancing needs a handoff protocol (release, then acquire)
+  and is its own source of fencing bugs; a returning server simply takes what is free (no rebalancing).
+
+**Consequence.** No §1 invariant changes. A server that is started alone in a cluster of two serves at most half the
+shards for the first TTL; that is the cost of splitting correctly.

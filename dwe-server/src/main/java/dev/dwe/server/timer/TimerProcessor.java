@@ -56,6 +56,18 @@ public class TimerProcessor {
         notifyAll();
     }
 
+    /** Replaces the timers held for one shard with {@code timers}, leaving other shards alone. */
+    public synchronized void loadShard(int shardId, Collection<TimerTask> timers) {
+        dropShard(shardId);
+        timers.forEach(t -> heap.add(new Entry(t.fireAt(), t.taskId(), t)));
+        notifyAll();
+    }
+
+    /** Forgets every timer of a shard this server no longer owns. */
+    public synchronized void dropShard(int shardId) {
+        heap.removeIf(e -> e.task().shardId() == shardId);
+    }
+
     public synchronized Optional<Instant> nextFireAt() {
         return Optional.ofNullable(heap.peek()).map(Entry::fireAt);
     }

@@ -59,6 +59,17 @@ public class MatchingService {
         return queue(kind, taskQueue).waiting.get();
     }
 
+    /** Replaces what is queued for one shard with {@code tasks}, leaving other shards alone. */
+    public synchronized void loadShard(int shardId, Collection<TransferTask> tasks) {
+        dropShard(shardId);
+        tasks.stream().sorted(Comparator.comparingLong(TransferTask::taskId)).forEach(this::push);
+    }
+
+    /** Forgets every queued task of a shard this server no longer owns. */
+    public synchronized void dropShard(int shardId) {
+        queues.values().forEach(q -> q.tasks.removeIf(t -> t.shardId() == shardId));
+    }
+
     /** Drops everything in memory and loads {@code tasks} in task-id order. Used at startup. */
     public synchronized void reset(Collection<TransferTask> tasks) {
         queues.values().forEach(q -> q.tasks.clear());
