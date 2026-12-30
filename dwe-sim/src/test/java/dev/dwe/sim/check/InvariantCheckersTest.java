@@ -293,4 +293,60 @@ class InvariantCheckersTest {
         assertThat(rules(v)).containsExactly("O1");
         assertThat(v.get(0).detail()).contains("no run");
     }
+
+    // ---- review findings: retry timers, double closes, state/terminal mismatch, unplanned runs
+
+    @Test
+    void i4AWorkflowTaskInBackoffIsCoveredByItsRetryTimer() {
+        var events = List.<Event>of(started(1, 0), wtScheduled(2, 0), wtStarted(3, 0, 2),
+                new Event.WorkflowTaskTimedOut(4, t(1), 2));
+        assertThat(Invariants.noLostWorkflow(withRows(events, List.of(), List.of()))).hasSize(1);
+        assertThat(Invariants.noLostWorkflow(withRows(events, List.of(), List.of(timer(7))))).isEmpty();
+    }
+
+    @Test
+    void i4ARedeliveredWorkflowTaskWithItsTransferRowIsFineEvenThoughAStartedEventIsInHistory() {
+        var events = List.<Event>of(started(1, 0), wtScheduled(2, 0), wtStarted(3, 0, 2),
+                new Event.WorkflowTaskTimedOut(4, t(1), 2));
+        assertThat(Invariants.noLostWorkflow(withRows(events, List.of(transfer(0, 2)), List.of()))).isEmpty();
+    }
+
+    @Test
+    void i3AnActivityClosedTwiceIsReported() {
+        var v = Invariants.wellFormed(one(RUNNING, started(1, 0), actScheduled(2, 0),
+                new Event.ActivityTaskTimedOut(3, t(1), 2, dev.dwe.common.TimeoutType.START_TO_CLOSE),
+                new Event.ActivityTaskCompleted(4, t(2), 2, TextNode.valueOf("r"))));
+        assertThat(v).anyMatch(x -> x.detail().contains("closed twice") && x.detail().contains("2"));
+    }
+
+    @Test
+    void i3ATimerFiredTwiceIsReported() {
+        var v = Invariants.wellFormed(one(RUNNING, started(1, 0),
+                new Event.TimerStarted(2, t(0), "t-1", Duration.ofSeconds(1)),
+                new Event.TimerFired(3, t(1), "t-1"), new Event.TimerFired(4, t(2), "t-1")));
+        assertThat(v).anyMatch(x -> x.detail().contains("timer t-1") && x.detail().contains("closed twice"));
+    }
+
+    @Test
+    void i3AWorkflowTaskCompletedTwiceIsReported() {
+        var v = Invariants.wellFormed(one(RUNNING, started(1, 0), wtScheduled(2, 0), wtStarted(3, 0, 2),
+                wtCompleted(4, 0, 2), wtCompleted(5, 0, 2)));
+        assertThat(v).anyMatch(x -> x.detail().contains("workflow task 2") && x.detail().contains("closed twice"));
+    }
+
+    @Test
+    void i1AStateThatDisagreesWithTheTerminalEventIsReported() {
+        var v = Invariants.terminalOnce(one(FAILED, started(1, 0), completed(2, 1, "a")));
+        assertThat(rules(v)).containsExactly("I1");
+        assertThat(v.get(0).detail()).contains("state");
+    }
+
+    @Test
+    void o1ARunThePlanNeverMadeIsReported() {
+        var s = snap(List.of(run(RUN, "w", COMPLETED), run(new UUID(0, 9), "w", COMPLETED)),
+                Map.of(RUN, List.of(started(1, 0), completed(2, 1, "a"))), List.of(), List.of());
+        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("a")));
+        assertThat(rules(v)).containsExactly("O1");
+        assertThat(v.get(0).detail()).contains("not in the plan");
+    }
 }

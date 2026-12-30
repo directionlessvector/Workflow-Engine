@@ -135,7 +135,7 @@ public final class Driver {
         List<Violation> all = new ArrayList<>(violations);
         all.addAll(Invariants.all(snapshot, expected));
         if (options.rules() != null) {
-            all.removeIf(v -> !options.rules().contains(v.rule()));
+            all.removeIf(v -> !options.rules().contains(v.rule()) && !v.rule().equals("SIM"));
         }
         int completed = 0;
         int failed = 0;
@@ -247,8 +247,7 @@ public final class Driver {
                     .completeWorkflowTask(new RespondWorkflowTaskCompletedRequest(h.token(), h.commands()));
             log("ANSWER_WT", describe(h.token()) + " accepted");
         } catch (RuntimeException e) {
-            rejected.merge("workflow-task:" + e.getClass().getSimpleName(), 1, Integer::sum);
-            log("ANSWER_WT", describe(h.token()) + " rejected " + e.getClass().getSimpleName());
+            refused("workflow-task", h.token(), e, "ANSWER_WT");
         }
     }
 
@@ -284,8 +283,7 @@ public final class Driver {
             }
             log("ANSWER_ACT", describe(h.token()) + " " + h.behavior() + " accepted");
         } catch (RuntimeException e) {
-            rejected.merge("activity:" + e.getClass().getSimpleName(), 1, Integer::sum);
-            log("ANSWER_ACT", describe(h.token()) + " rejected " + e.getClass().getSimpleName());
+            refused("activity", h.token(), e, "ANSWER_ACT");
         }
     }
 
@@ -361,6 +359,22 @@ public final class Driver {
     }
 
     // ----------------------------------------------------------------------------------- helpers
+
+    /** Refusals the engine is meant to give a late or repeated answer. Any other exception is a finding, not a rejection. */
+    static boolean isExpectedRefusal(RuntimeException e) {
+        return e instanceof dev.dwe.server.service.StaleTaskException;
+    }
+
+    private void refused(String kind, TaskToken token, RuntimeException e, String op) {
+        if (isExpectedRefusal(e)) {
+            rejected.merge(kind + ":" + e.getClass().getSimpleName(), 1, Integer::sum);
+            log(op, describe(token) + " rejected " + e.getClass().getSimpleName());
+        } else {
+            violations.add(new Violation("SIM", token.workflowId(), token.runId(),
+                    "engine threw " + e + " answering " + describe(token) + " (not a legitimate refusal)"));
+            log(op, describe(token) + " THREW " + e.getClass().getSimpleName());
+        }
+    }
 
     private static MessageDigest sha256() {
         try {

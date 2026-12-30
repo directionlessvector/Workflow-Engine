@@ -7,7 +7,7 @@
 S1 plants by editing source for the length of the run. S3 turns the catching seeds into regression tests with a
 test-only switch. The edit is always undone, including on Ctrl-C.
 """
-import re, subprocess, sys
+import atexit, re, signal, subprocess, sys
 
 S = "dwe-server/src/main/java/dev/dwe/server/"
 MUTATIONS = {
@@ -43,6 +43,9 @@ def main():
     for i in range(1, len(a) - 1, 2):
         opts[a[i].lstrip("-")] = a[i + 1]
     path, edits, rules, _ = MUTATIONS[name]
+    # Never plant into a tree that is already modified or in use: a concurrent build would compile the bug.
+    if subprocess.run(["git", "diff", "--quiet", "--", path]).returncode != 0:
+        sys.exit(f"{path} has uncommitted changes; refusing to plant over them")
     original = open(path).read()
     patched = original
     for old, new in edits:
@@ -53,14 +56,25 @@ def main():
         rules = opts["rules"].split(",")  # one checker alone: which checker sees this bug?
     if rules:
         args += " --rules " + ",".join(rules)
+    def restore(*_):
+        open(path, "w").write(original)
+
+    atexit.register(restore)
+    for sig in (signal.SIGTERM, signal.SIGHUP):  # a killed run must not leave the bug in the source
+        signal.signal(sig, lambda *_: (restore(), sys.exit(1)))
     try:
         open(path, "w").write(patched)
         r = subprocess.run(["./gradlew", ":dwe-sim:sim", f"--args={args}", "--no-daemon", "-q"], capture_output=True, text=True)
     finally:
         open(path, "w").write(original)
     out = r.stdout
+    if r.returncode not in (0, 1) or "seed(s)" not in out:  # 1 = a seed failed, as planted; anything else is a crash
+        print(f"{name}: RUN CRASHED (exit {r.returncode}) - not a miss")
+        print((r.stderr or out)[-1500:])
+        sys.exit(2)
     caught = re.search(r"seed=(\d+) .*FAILED", out)
-    print(f"{name}: " + (f"caught by seed {caught.group(1)}" if caught else "NOT CAUGHT in " + opts["seeds"]))
+    seen = sorted({l.split()[0] for l in out.splitlines() if re.match(r"  (I\d|O1|SIM)", l)})
+    print(f"{name}: " + (f"caught by seed {caught.group(1)} (rules seen: {','.join(seen)})" if caught else "NOT CAUGHT in " + opts["seeds"]))
     for line in out.splitlines():
         if re.match(r"  (I\d|O1|SIM)", line):
             print(line[:300])
