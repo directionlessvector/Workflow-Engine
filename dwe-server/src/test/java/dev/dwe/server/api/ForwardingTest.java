@@ -47,7 +47,7 @@ import org.springframework.test.context.TestPropertySource;
  */
 @TestPropertySource(properties = {
     "dwe.shard.count=2", "dwe.cluster.size=2", "dwe.shard.fair-share-window=0s", "dwe.shard.acquire-interval=1h",
-    "dwe.directory.max-age=30s"
+    "dwe.directory.max-age=30s", "dwe.forward.deadline=1500ms"
 })
 class ForwardingTest extends DbTest {
 
@@ -238,14 +238,14 @@ class ForwardingTest extends DbTest {
     }
 
     @Test
-    void aSecondRefusalAfterTheRetryIsAnswered503NotLoopedOn() throws Exception {
+    void anOwnerThatKeepsRefusingIsAskedWithBackoffAndThenAnswered503NotLoopedOn() throws Exception {
         var hits = stubOwner421(() -> {});
 
         var response = rest.postForEntity("/api/workflows", request(idOn(1), "r"), ErrorResponse.class);
 
         assertEquals(503, response.getStatusCode().value());
         assertEquals("SHARD_UNAVAILABLE", response.getBody().code());
-        assertEquals(2, hits.get(), "asked once, re-read, asked once more, then gave up");
+        assertTrue(hits.get() >= 3 && hits.get() <= 7, "100, 200, 400, 800 ms backoff inside 1.5 s: asked " + hits.get() + " times");
     }
 
     @Test
@@ -260,7 +260,7 @@ class ForwardingTest extends DbTest {
         assertEquals(503, response.getStatusCode().value());
         assertEquals("SHARD_UNAVAILABLE", response.getBody().code());
         assertNotNull(response.getHeaders().getFirst("Retry-After"));
-        assertTrue(millis < 3_000, "answered after " + millis + " ms");
+        assertTrue(millis >= 1_400 && millis <= 2_200, "waits for a new owner until the 1.5 s deadline, then 503: " + millis + " ms");
     }
 
     @Test

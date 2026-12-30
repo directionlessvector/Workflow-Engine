@@ -742,3 +742,13 @@ courtesy to itself, not what makes writes safe.
 
 **Consequence.** No §1 invariant changes: routing is a hint, and every write is still fenced on `range_id` and conditional on `next_event_id`.
 Cost: one extra HTTP hop for requests that land on the wrong server; the address column is a hint that can be stale for up to the cache age.
+
+**Amendment (Phase 3 checkpoint B review): the forward has a deadline.** The first version retried once after a 421 and failed at once on
+no owner or a dead connection, with a 30 s send timeout. It is now one deadline, `dwe.forward.deadline` (default 5 s, plan Q1), covering
+every lookup, send and wait. Inside it, outcomes that prove the owner did not process the request (no live owner, a refused connection or
+connect timeout, a 421, a directory entry naming this server) are retried with backoff 100 ms doubling to 1 s, re-reading the directory
+each time, so a failover that completes within the window is invisible to the caller. An outcome that may be a commit (a read timeout,
+a reset connection) is not retried by the forwarder: it answers 503 `SHARD_UNAVAILABLE` + `Retry-After: 1` and the caller's retry is the
+safe one. *Rejected: retrying ambiguous outcomes in the forwarder.* A start with no request id could then start a second run.
+Safety of the caller's retry is pinned by `RetryAfterCommitTest`: a repeated start returns the same run, a repeated workflow-task
+complete or fail and a repeated activity fail are 409 `STALE_TASK`, and the stored state is identical before and after.
