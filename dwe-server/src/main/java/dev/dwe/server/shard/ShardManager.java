@@ -50,6 +50,7 @@ public class ShardManager {
     private final java.util.function.Supplier<String> address;
 
     private final ConcurrentHashMap<Integer, ShardContext> owned = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, ShardReload> reloads = new ConcurrentHashMap<>();
     private volatile String ownerId;
     private volatile long startedAtNanos;
     private ScheduledExecutorService acquirer;
@@ -227,13 +228,32 @@ public class ShardManager {
         }
     }
 
+    /**
+     * From the moment the lease is ours to the moment the shard is published as serving: load the outbox rows and the
+     * timers, rebuild matching and the timer heap, swap the context in. Timed with {@code System.nanoTime} (not the
+     * injectable lease clock) and logged as {@code shard_reload_ms}, so a real failover log carries the same figure
+     * the benchmark measures. Excludes failure detection and the lease wait.
+     */
     private void adopt(ShardLease lease, long sentNanos) {
+        int shardId = lease.shardId();
+        long begin = System.nanoTime();
         ShardContext context = ShardContext.of(lease);
-        matching.loadShard(lease.shardId(), history.loadTransferTasks(lease.shardId()));
-        timers.loadShard(lease.shardId(), history.loadTimers(lease.shardId()));
-        owned.put(lease.shardId(), context);
+        var transfer = history.loadTransferTasks(shardId);
+        long afterTransfer = System.nanoTime();
+        var timerRows = history.loadTimers(shardId);
+        long afterTimers = System.nanoTime();
+        matching.loadShard(shardId, transfer);
+        timers.loadShard(shardId, timerRows);
+        owned.put(shardId, context);
         renewer.track(lease, sentNanos);
-        log.info("shard acquired shard_id={} range_id={} owner={}", lease.shardId(), lease.rangeId(), lease.ownerId());
+        long end = System.nanoTime();
+        ShardReload reload = new ShardReload(shardId, lease.rangeId(), afterTransfer - begin, afterTimers - afterTransfer,
+                end - afterTimers, end - begin);
+        reloads.put(shardId, reload);
+        log.info("shard acquired shard_id={} range_id={} owner={} shard_reload_ms={} transfer_rows={} timer_rows={}"
+                + " transfer_load_ms={} timer_load_ms={} reset_ms={}", shardId, lease.rangeId(), lease.ownerId(),
+                reload.totalNanos() / 1e6, transfer.size(), timerRows.size(),
+                reload.transferLoadNanos() / 1e6, reload.timerLoadNanos() / 1e6, reload.resetNanos() / 1e6);
     }
 
     private void onLost(LostLease lost) {
@@ -323,6 +343,11 @@ public class ShardManager {
 
     public Set<Integer> ownedShardIds() {
         return new TreeSet<>(owned.keySet());
+    }
+
+    /** The timing of the most recent reload of a shard this server acquired, or null. */
+    public ShardReload lastReload(int shardId) {
+        return reloads.get(shardId);
     }
 
     public int shardCount() {

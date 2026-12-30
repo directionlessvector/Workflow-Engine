@@ -76,6 +76,12 @@ public class TimerProcessor {
         heap.removeIf(e -> e.task().shardId() == shardId);
     }
 
+    /** The task ids held for one shard, in fire order. */
+    public synchronized java.util.List<Long> pendingTaskIds(int shardId) {
+        return heap.stream().filter(e -> e.task().shardId() == shardId)
+                .sorted(Comparator.comparing(Entry::fireAt).thenComparingLong(Entry::taskId)).map(e -> e.task().taskId()).toList();
+    }
+
     public synchronized Optional<Instant> nextFireAt() {
         return Optional.ofNullable(heap.peek()).map(Entry::fireAt);
     }
