@@ -395,6 +395,8 @@ public final class Invariants {
      * attempt. History keeps one ActivityTaskStarted per activity (appended with the outcome) whose attempt is the one
      * that ended it, so that field is the attempt count; a retry appends nothing.
      */
+    // Assumes the sim's plans: schedule-to-start is a day, so no activity ends without an ActivityTaskStarted. A plan with a short
+    // schedule-to-start must treat "timed out SCHEDULE_TO_START, no Started" as a valid ending here.
     private static List<Violation> activityRuns(String workflowId, UUID runId, List<Event> events, Expected want) {
         List<Violation> v = new ArrayList<>();
         Map<Long, Integer> stepOf = new java.util.HashMap<>(); // scheduled event id -> plan step

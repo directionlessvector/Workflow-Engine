@@ -389,6 +389,7 @@ public final class Driver {
     }
 
     /** After quiescence every answer still held is for a closed run: send them all, each must be refused. */
+    // Assumes quiescence means no RUNNING run: an in-time answer still held would otherwise be answered late and misreported as ACCEPTED.
     private void drainHeldAnswers() {
         for (ActHandle h : List.copyOf(activityTasks)) {
             activityTasks.remove(h);
