@@ -11,6 +11,7 @@ import dev.dwe.common.api.RespondWorkflowTaskFailedRequest;
 import dev.dwe.common.api.RespondWorkflowTaskCompletedRequest;
 import dev.dwe.common.api.StartWorkflowRequest;
 import dev.dwe.common.api.StartWorkflowResponse;
+import dev.dwe.common.api.TopologyResponse;
 import dev.dwe.common.json.DweJson;
 import java.io.IOException;
 import java.net.URI;
@@ -31,14 +32,63 @@ public final class DweClient {
     private final HttpClient http = HttpClient.newHttpClient();
     private final URI base;
     private final Duration requestTimeout;
+    private final int startAttempts;
+    private final Duration startRetryDelay;
 
     public DweClient(URI base, Duration requestTimeout) {
-        this.base = base;
-        this.requestTimeout = requestTimeout;
+        this(base, requestTimeout, 5, Duration.ofMillis(500));
     }
 
+    private DweClient(URI base, Duration requestTimeout, int startAttempts, Duration startRetryDelay) {
+        this.base = base;
+        this.requestTimeout = requestTimeout;
+        this.startAttempts = startAttempts;
+        this.startRetryDelay = startRetryDelay;
+    }
+
+    /** The same client, talking to another server. */
+    public DweClient at(URI other) {
+        return new DweClient(other, requestTimeout, startAttempts, startRetryDelay);
+    }
+
+    /** How often {@link #startWorkflow} sends the same request again after a 503, and how long it waits between sends. */
+    public DweClient withStartRetries(int attempts, Duration delay) {
+        return new DweClient(base, requestTimeout, attempts, delay);
+    }
+
+    public URI base() {
+        return base;
+    }
+
+    /** Which servers own which shards right now. Throws if the server has no such endpoint or cannot be reached. */
+    public TopologyResponse topology() {
+        HttpRequest request = HttpRequest.newBuilder(base.resolve("/internal/topology")).timeout(requestTimeout).GET().build();
+        return send(request, TopologyResponse.class).orElseThrow();
+    }
+
+    /**
+     * A 503 (no owner for the shard right now, or it was just lost) is retried with the same request id, so a
+     * retry can never start a second run: when the caller gave none, one is chosen before the first send.
+     */
     public StartWorkflowResponse startWorkflow(StartWorkflowRequest request) {
-        return send(post("/api/workflows", request), StartWorkflowResponse.class).orElseThrow();
+        StartWorkflowRequest idempotent = request.requestId() != null ? request : new StartWorkflowRequest(
+                request.workflowId(), request.workflowType(), request.taskQueue(), request.input(),
+                UUID.randomUUID().toString(), request.runTimeout());
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return send(post("/api/workflows", idempotent), StartWorkflowResponse.class).orElseThrow();
+            } catch (DweApiException e) {
+                if (e.status() != 503 || attempt >= startAttempts) {
+                    throw e;
+                }
+                try {
+                    Thread.sleep(startRetryDelay.toMillis());
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
     }
 
     public GetHistoryResponse getHistory(String workflowId, UUID runId) {

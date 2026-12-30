@@ -46,6 +46,22 @@ public final class OwnerDirectory {
         loaded = false;
     }
 
+    /** Live owners and their shards, read from the table now (never from the cache): ascending by address and shard. */
+    public java.util.SortedMap<String, java.util.List<Integer>> liveOwners() {
+        java.util.SortedMap<String, java.util.List<Integer>> out = new java.util.TreeMap<>();
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT shard_id, owner_address FROM shards"
+                        + " WHERE owner_address IS NOT NULL AND lease_expires_at > now() ORDER BY shard_id");
+                ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                out.computeIfAbsent(rs.getString(2), k -> new java.util.ArrayList<>()).add(rs.getInt(1));
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException("topology read failed", e);
+        }
+        return out;
+    }
+
     public synchronized void refresh() {
         Map<Integer, URI> fresh = new HashMap<>();
         try (Connection c = dataSource.getConnection();

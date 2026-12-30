@@ -18,6 +18,7 @@ import dev.dwe.sdk.internal.WorkflowDefinition;
 import dev.dwe.sdk.internal.WorkflowReplayer;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,8 +47,6 @@ public final class Worker implements AutoCloseable {
     private final Map<String, WorkflowDefinition> workflows = new HashMap<>();
     private final Map<String, ActivityMethod> activities = new HashMap<>();
     private volatile boolean running;
-    private Thread workflowThread;
-    private Thread activityThread;
 
     public Worker(DweClient client, String taskQueue, String workerId, WorkerOptions options) {
         this.client = client;
@@ -77,21 +76,48 @@ public final class Worker implements AutoCloseable {
         return this;
     }
 
+    /** One owner's pair of pollers. They stop themselves once the owner is no longer in the topology. */
+    private static final class Owner {
+        final DweClient client;
+        volatile boolean stopped;
+        Thread workflow;
+        Thread activity;
+
+        Owner(DweClient client) {
+            this.client = client;
+        }
+    }
+
+    private final Map<URI, Owner> owners = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger reservedWorkflowTasks = new java.util.concurrent.atomic.AtomicInteger();
+    private final Object topologyLock = new Object();
+    private boolean refreshNow;
+    private Thread topologyThread;
+
     public void start() {
         running = true;
-        workflowThread = Thread.ofPlatform().daemon().name("dwe-workflow-poller-" + workerId).start(this::workflowLoop);
-        activityThread = Thread.ofPlatform().daemon().name("dwe-activity-poller-" + workerId).start(this::activityLoop);
+        topologyThread = Thread.ofPlatform().daemon().name("dwe-topology-" + workerId).start(this::topologyLoop);
     }
 
     @Override
     public void close() {
         running = false;
-        for (Thread t : new Thread[] {workflowThread, activityThread}) {
+        synchronized (topologyLock) {
+            topologyLock.notifyAll();
+        }
+        List<Thread> threads = new java.util.ArrayList<>();
+        threads.add(topologyThread);
+        for (Owner o : owners.values()) {
+            o.stopped = true;
+            threads.add(o.workflow);
+            threads.add(o.activity);
+        }
+        for (Thread t : threads) {
             if (t != null) {
                 t.interrupt();
             }
         }
-        for (Thread t : new Thread[] {workflowThread, activityThread}) {
+        for (Thread t : threads) {
             try {
                 if (t != null) {
                     t.join(5000);
@@ -102,37 +128,121 @@ public final class Worker implements AutoCloseable {
         }
     }
 
-    private void workflowLoop() {
-        int taken = 0;
-        while (running && (options.maxWorkflowTasks() == 0 || taken < options.maxWorkflowTasks())) {
+    /** Re-read which servers own shards every {@code topologyRefresh}, or at once after a failed poll. */
+    private void topologyLoop() {
+        while (running) {
+            refreshOwners();
+            synchronized (topologyLock) {
+                if (!refreshNow && running) {
+                    try {
+                        topologyLock.wait(options.topologyRefresh().toMillis());
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                refreshNow = false;
+            }
+        }
+    }
+
+    private void nudgeTopology() {
+        synchronized (topologyLock) {
+            refreshNow = true;
+            topologyLock.notifyAll();
+        }
+    }
+
+    private void refreshOwners() {
+        java.util.Set<URI> wanted = new java.util.HashSet<>();
+        try {
+            for (dev.dwe.common.api.TopologyResponse.Owner o : client.topology().owners()) {
+                wanted.add(URI.create(o.address()));
+            }
+        } catch (RuntimeException e) {
+            if (owners.isEmpty()) {
+                // A server with no topology endpoint (or none reachable yet): it is the only server we know.
+                wanted.add(client.base());
+            } else {
+                LOG.log(System.Logger.Level.WARNING, "topology read failed, keeping the owners already known: " + e);
+                return;
+            }
+        }
+        for (URI address : wanted) {
+            owners.computeIfAbsent(address, a -> {
+                Owner o = new Owner(client.at(a));
+                o.workflow = Thread.ofPlatform().daemon().name("dwe-workflow-poller-" + workerId + "-" + a.getPort())
+                        .start(() -> workflowLoop(o));
+                o.activity = Thread.ofPlatform().daemon().name("dwe-activity-poller-" + workerId + "-" + a.getPort())
+                        .start(() -> activityLoop(o));
+                return o;
+            });
+        }
+        owners.entrySet().removeIf(e -> {
+            if (wanted.contains(e.getKey())) {
+                return false;
+            }
+            e.getValue().stopped = true; // its pollers end after the poll they are in
+            return true;
+        });
+    }
+
+    /** True when this poll may be made: the worker-wide limit counts every task taken or being waited for. */
+    private boolean reserveWorkflowPoll() {
+        int max = options.maxWorkflowTasks();
+        if (max == 0) {
+            return true;
+        }
+        if (reservedWorkflowTasks.incrementAndGet() > max) {
+            reservedWorkflowTasks.decrementAndGet();
+            return false;
+        }
+        return true;
+    }
+
+    private void releaseWorkflowPoll() {
+        if (options.maxWorkflowTasks() != 0) {
+            reservedWorkflowTasks.decrementAndGet();
+        }
+    }
+
+    private void workflowLoop(Owner owner) {
+        while (running && !owner.stopped && reserveWorkflowPoll()) {
+            boolean took = false;
             try {
-                Optional<PollWorkflowTaskResponse> task = client.pollWorkflowTask(new PollTaskRequest(taskQueue, workerId));
+                Optional<PollWorkflowTaskResponse> task = owner.client.pollWorkflowTask(new PollTaskRequest(taskQueue, workerId));
                 if (task.isPresent()) {
-                    taken++;
-                    handleWorkflowTask(task.get());
+                    took = true;
+                    handleWorkflowTask(owner.client, task.get());
                 }
             } catch (RuntimeException e) {
                 if (!running) {
                     return;
                 }
                 LOG.log(System.Logger.Level.WARNING, "workflow poll failed: " + e);
+                nudgeTopology();
                 if (!pause()) {
                     return;
+                }
+            } finally {
+                if (!took) {
+                    releaseWorkflowPoll();
                 }
             }
         }
     }
 
-    private void activityLoop() {
-        while (running) {
+    private void activityLoop(Owner owner) {
+        while (running && !owner.stopped) {
             try {
-                Optional<PollActivityTaskResponse> task = client.pollActivityTask(new PollTaskRequest(taskQueue, workerId));
-                task.ifPresent(this::handleActivityTask);
+                Optional<PollActivityTaskResponse> task = owner.client.pollActivityTask(new PollTaskRequest(taskQueue, workerId));
+                task.ifPresent(t -> handleActivityTask(owner.client, t));
             } catch (RuntimeException e) {
                 if (!running) {
                     return;
                 }
                 LOG.log(System.Logger.Level.WARNING, "activity poll failed: " + e);
+                nudgeTopology();
                 if (!pause()) {
                     return;
                 }
@@ -150,10 +260,10 @@ public final class Worker implements AutoCloseable {
         }
     }
 
-    private void handleWorkflowTask(PollWorkflowTaskResponse task) {
+    private void handleWorkflowTask(DweClient via, PollWorkflowTaskResponse task) {
         WorkflowDefinition definition = workflows.get(task.workflowType());
         if (definition == null) {
-            reportWorkflowFailure(task, new Failure("UnknownWorkflowType",
+            reportWorkflowFailure(via, task, new Failure("UnknownWorkflowType",
                     "no workflow registered for type " + task.workflowType() + " on worker " + workerId, ""));
             return;
         }
@@ -165,29 +275,29 @@ public final class Worker implements AutoCloseable {
             // reaches history. The task fails and the server retries it with backoff.
             Throwable cause = e instanceof dev.dwe.sdk.internal.WorkflowCodeException && e.getCause() != null ? e.getCause() : e;
             LOG.log(System.Logger.Level.ERROR, "workflow " + task.taskToken().workflowId() + " failed to replay: " + cause);
-            reportWorkflowFailure(task, toFailure(cause));
+            reportWorkflowFailure(via, task, toFailure(cause));
             return;
         }
         try {
-            client.completeWorkflowTask(new RespondWorkflowTaskCompletedRequest(task.taskToken(), commands));
+            via.completeWorkflowTask(new RespondWorkflowTaskCompletedRequest(task.taskToken(), commands));
         } catch (RuntimeException e) {
             // 400 INVALID_COMMAND: the server has already failed the task itself. Anything else: the task times out.
             LOG.log(System.Logger.Level.WARNING, "could not answer workflow task: " + e);
         }
     }
 
-    private void reportWorkflowFailure(PollWorkflowTaskResponse task, Failure failure) {
+    private void reportWorkflowFailure(DweClient via, PollWorkflowTaskResponse task, Failure failure) {
         try {
-            client.failWorkflowTask(new RespondWorkflowTaskFailedRequest(task.taskToken(), failure));
+            via.failWorkflowTask(new RespondWorkflowTaskFailedRequest(task.taskToken(), failure));
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "could not report workflow task failure: " + e);
         }
     }
 
-    private void handleActivityTask(PollActivityTaskResponse task) {
+    private void handleActivityTask(DweClient via, PollActivityTaskResponse task) {
         ActivityMethod target = activities.get(task.activityType());
         if (target == null) {
-            reportActivityFailure(task, new Failure("UnknownActivityType",
+            reportActivityFailure(via, task, new Failure("UnknownActivityType",
                     "no activity registered for type " + task.activityType() + " on worker " + workerId, ""));
             return;
         }
@@ -204,19 +314,19 @@ public final class Worker implements AutoCloseable {
             Throwable cause = thrown.get() instanceof IllegalStateException && thrown.get().getCause() != null
                     ? thrown.get().getCause() : thrown.get();
             LOG.log(System.Logger.Level.WARNING, "activity " + task.activityType() + " threw " + cause);
-            reportActivityFailure(task, toFailure(cause));
+            reportActivityFailure(via, task, toFailure(cause));
             return;
         }
         try {
-            client.completeActivityTask(new RespondActivityTaskCompletedRequest(task.taskToken(), result.get()));
+            via.completeActivityTask(new RespondActivityTaskCompletedRequest(task.taskToken(), result.get()));
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "could not report activity result: " + e);
         }
     }
 
-    private void reportActivityFailure(PollActivityTaskResponse task, Failure failure) {
+    private void reportActivityFailure(DweClient via, PollActivityTaskResponse task, Failure failure) {
         try {
-            client.failActivityTask(new RespondActivityTaskFailedRequest(task.taskToken(), failure));
+            via.failActivityTask(new RespondActivityTaskFailedRequest(task.taskToken(), failure));
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "could not report activity failure: " + e);
         }
