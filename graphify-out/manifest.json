@@ -264,15 +264,15 @@
     "semantic_hash": ""
   },
   "docs/06-decisions.md": {
-    "mtime": 1798646179.0722,
-    "seen": 1798648401.896746,
-    "ast_hash": "47a619bfd3fbf7ef6cef9805e698a85d",
+    "mtime": 1798651539.1180146,
+    "seen": 1798652336.988266,
+    "ast_hash": "9a1f6e35539c1752eeb6093e079baae8",
     "semantic_hash": ""
   },
   "docs/07-progress.md": {
-    "mtime": 1798651250.1019018,
-    "seen": 1798651251.324824,
-    "ast_hash": "7fdd3397d94014ba7df65c4b5d6fc7cf",
+    "mtime": 1798652115.9441044,
+    "seen": 1798652336.988267,
+    "ast_hash": "e45283c45aa1d1a5fde4af775ad7da6a",
     "semantic_hash": ""
   },
   "docs/08-interview-notes.md": {
@@ -360,9 +360,9 @@
     "semantic_hash": ""
   },
   "dwe-server/src/main/java/dev/dwe/server/history/HistoryStore.java": {
-    "mtime": 1798643555.6536806,
-    "seen": 1798648401.896679,
-    "ast_hash": "2e63c14555aa58fd769c8a67a86b1e0f",
+    "mtime": 1798651624.9939969,
+    "seen": 1798652336.9881809,
+    "ast_hash": "348bbc0305a218ee31a5917598c4c7e0",
     "semantic_hash": ""
   },
   "dwe-server/src/main/java/dev/dwe/server/history/StartResult.java": {
@@ -570,8 +570,8 @@
     "semantic_hash": ""
   },
   "dwe-server/src/main/java/dev/dwe/server/service/WorkflowService.java": {
-    "mtime": 1798650291.0321841,
-    "seen": 1798651251.324762,
+    "mtime": 1798651953.9687488,
+    "seen": 1798652336.988192,
     "ast_hash": "71a4093898b11e8d1cfdeffacb1518a1",
     "semantic_hash": ""
   },
@@ -1122,9 +1122,9 @@
     "semantic_hash": ""
   },
   "handsoff.md": {
-    "mtime": 1798651250.1024454,
-    "seen": 1798651251.324826,
-    "ast_hash": "978bb1141ce0b7e1929fe733c4095084",
+    "mtime": 1798652115.944387,
+    "seen": 1798652336.98827,
+    "ast_hash": "f654809ab98688afd63bbe093a970ec4",
     "semantic_hash": ""
   },
   "dwe-server/src/test/java/dev/dwe/server/service/PollAndRetryFailureTest.java": {
@@ -1458,9 +1458,9 @@
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/SimCluster.java": {
-    "mtime": 1798644027.7983077,
-    "seen": 1798648401.896731,
-    "ast_hash": "027a6a053019645f3ec9dea1f63d2a3c",
+    "mtime": 1798651838.7001479,
+    "seen": 1798652336.988242,
+    "ast_hash": "00a92cc1a11684ada6ecf137f390cfad",
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/SimDatabase.java": {
@@ -1488,15 +1488,15 @@
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/Driver.java": {
-    "mtime": 1798650148.589632,
-    "seen": 1798651251.324801,
-    "ast_hash": "f61e10a7208cf66a491b12627f8ddbf3",
+    "mtime": 1798652086.2100205,
+    "seen": 1798652336.988236,
+    "ast_hash": "5c69f5dcfc58487f1a86f6c15863196f",
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/Main.java": {
-    "mtime": 1798649940.456852,
-    "seen": 1798651251.3248022,
-    "ast_hash": "d68e5fa5dd799b64605656630f09d7be",
+    "mtime": 1798651887.3867402,
+    "seen": 1798652336.988239,
+    "ast_hash": "ad9b35132a05c93f2f7d5ba7695ed61e",
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/Plan.java": {
@@ -1542,15 +1542,15 @@
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/check/Invariants.java": {
-    "mtime": 1798650148.5894463,
-    "seen": 1798651251.324809,
-    "ast_hash": "c2f733d5216d6c73928989f8155542f0",
+    "mtime": 1798651653.640848,
+    "seen": 1798652336.988248,
+    "ast_hash": "67e92eeecb3954a4654d2dbfa87b48f0",
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/check/Snapshot.java": {
-    "mtime": 1798649612.4236515,
-    "seen": 1798651251.32481,
-    "ast_hash": "3804ef881c1384d8ea0f593564bd0027",
+    "mtime": 1798651443.1838973,
+    "seen": 1798652336.988249,
+    "ast_hash": "1d9fbda132e97af8c8c1603886a37355",
     "semantic_hash": ""
   },
   "dwe-sim/src/main/java/dev/dwe/sim/check/Violation.java": {
@@ -1596,9 +1596,9 @@
     "semantic_hash": ""
   },
   "dwe-sim/src/test/java/dev/dwe/sim/check/InvariantCheckersTest.java": {
-    "mtime": 1798647265.7160134,
-    "seen": 1798648401.8967402,
-    "ast_hash": "0fa221b63c65e8f5ecad95f330b391ba",
+    "mtime": 1798651443.1843636,
+    "seen": 1798652336.9882581,
+    "ast_hash": "e617b9d10bda32172b23a554b0512c08",
     "semantic_hash": ""
   },
   "dwe-sim/tools/plant.py": {
@@ -1638,9 +1638,57 @@
     "semantic_hash": ""
   },
   "dwe-sim/src/test/java/dev/dwe/sim/check/RecorderCheckersTest.java": {
-    "mtime": 1798649914.349573,
-    "seen": 1798651251.324817,
-    "ast_hash": "f9359389811d4857117fa4ca0acdb5b8",
+    "mtime": 1798651640.265918,
+    "seen": 1798652336.98826,
+    "ast_hash": "b0d0a32c755b25c3cc26fb80fd542e85",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/main/java/dev/dwe/sim/Faults.java": {
+    "mtime": 1798652005.9299293,
+    "seen": 1798652336.9882371,
+    "ast_hash": "b9c38668b2df4d4cabfc02cccd4c5cad",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/main/java/dev/dwe/sim/InjectedFault.java": {
+    "mtime": 1798651838.6674287,
+    "seen": 1798652336.988238,
+    "ast_hash": "10399a4c101df95be3f6f94db3853bd5",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/main/java/dev/dwe/sim/RecordingHistoryStore.java": {
+    "mtime": 1798651624.9994965,
+    "seen": 1798652336.9882398,
+    "ast_hash": "83f5a3a4f372cdc8e0327490e920257f",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/main/java/dev/dwe/sim/SimDataSource.java": {
+    "mtime": 1798651838.699039,
+    "seen": 1798652336.9882429,
+    "ast_hash": "a6676e228a97fcca6e230552701d2941",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/main/java/dev/dwe/sim/check/WriteLog.java": {
+    "mtime": 1798651838.6987166,
+    "seen": 1798652336.98825,
+    "ast_hash": "6a10c3e37aa249b2de0ec758b54ce5d4",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/test/java/dev/dwe/sim/FaultInjectionTest.java": {
+    "mtime": 1798652052.6779902,
+    "seen": 1798652336.988254,
+    "ast_hash": "5db8bd377d43334adba954af7d7051cd",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/test/java/dev/dwe/sim/RecordingHistoryStoreTest.java": {
+    "mtime": 1798651640.2688994,
+    "seen": 1798652336.988256,
+    "ast_hash": "e85a475e840614fdce0990b7bbd4db9b",
+    "semantic_hash": ""
+  },
+  "dwe-sim/src/test/java/dev/dwe/sim/check/I4PerActivityTest.java": {
+    "mtime": 1798651443.187615,
+    "seen": 1798652336.9882581,
+    "ast_hash": "865a0488b1faea63ba79d5f83462ec4e",
     "semantic_hash": ""
   }
 }

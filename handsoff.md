@@ -3,17 +3,15 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (S2b in progress)
+**Last updated:** 2026-12-30 (S2b STOPPED on an engine finding; see below)
 
 ## What we are doing
 S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now checks attempts per activity, the driver plans LATE and DUPLICATE answers (accepted = `STALE` violation), I4 and I7 are sampled mid-run, I2 (CountingDownstream) exists, and a rare planted bug (`stale-attempt-accepted`, 23 of 100 seeds at 10 workflows) is recorded with a double-run proof. No engine code changed. Numbers: `docs/07-progress.md`. Plan: "S2a as built". S2b (faults, I5, clock skew, ADR-030 clamp) is NOT started.
 
-## S2b progress (resume here if stopped)
-- Part 1 done: I4 matches an activity timer to its activity by `started_event_id` (TimerRow has startedEventId, attempt); 15 fault-free seeds clean.
-- Part 2 done: note under ADR-018 (late answer accepted before the timer; why safe; what workers must not assume).
-- Part 3 done: I5 (`Invariants.fencingSound`), `WriteLog` fed by `SimDataSource` (logs on a successful commit) + `RecordingHistoryStore`; only engine edit so far: `HistoryStore` no longer `final`. The I5 plant needs fault 6.
-- Fault framework (`Faults`, `InjectedFault`, `Options.withFaults`, `--faults`) + fault 1 DUP_TASK done (`aDuplicatedTaskIsStartedOnce`). Faults left: COMMIT_EXC, WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT (+ I5 plant), each own commit.
-- Order left: (I5 done) + RecordingHistoryStore (Part 3), six faults one commit each (Part 4), 30-seed fault run, review, matrix, full suite.
+## S2b progress (stopped on a finding, resume here)
+- Done and committed: I4 per-activity timers, ADR-018 late-answer note, I5 + `WriteLog`/`RecordingHistoryStore`/`SimDataSource`, fault framework, fault 1 (DUP_TASK).
+- **FINDING, waiting for the user:** a store write that commits and then throws leaves its timer rows out of the in-memory heap (`timers.schedule` runs after the store call returns; the heap is rebuilt only on shard adoption). Workflow task or activity poll: run wedged forever. Repro: `aCommitFollowedByAnExceptionLosesNothing` (`@Disabled`, fails at k=1) and `--seeds 1-1 --workflows 20 --servers 2 --shards 3 --faults COMMIT_EXC`. Details: `docs/07-progress.md`. Do not change a write path until the user decides (options: schedule timers from the committed rows after a failed call, or a periodic timer rescan like the transfer scan).
+- Not started: faults WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT (+ I5 plant with its seed), 30-seed fault run, review, matrix, full suite, plan "S2b as built".
 
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.
@@ -65,4 +63,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user to review S2a. Do not start S2b unasked. Commits after `9b448ff` are not pushed.
+Wait for the user's decision on the commit-then-exception finding. Do not change a write path or continue S2b faults 3-6 unasked. Commits after `9b448ff` are not pushed.

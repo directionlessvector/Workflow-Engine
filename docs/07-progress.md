@@ -114,6 +114,18 @@ Rules:
 
 ## Log
 
+## 2026-12-30 — Phase 4 checkpoint S2b (stopped early): I4 per activity, ADR-018 note, I5, fault 1, and an engine finding on fault 2
+
+Built (dwe-sim, plus one engine modifier: `HistoryStore` is no longer `final`, so the sim can decorate it; no logic changed):
+- **I4** matches an activity timer to its activity by `timer_tasks.started_event_id` (for activity timers it holds the activity's scheduled event id; `attempt` is the attempt the timer concerns, next attempt for a retry timer). `TimerRow` gained both. Red first with two open activities and a timer for one; two existing I4 lines edited (`timer(3)`, `timer(2)` now say which activity: `timer(3, 5)`, `timer(2, 5)`) and the helper's shape; the edited test fails under a "no timer ever covers" mutation for its original reason.
+- **ADR-018 note**: an answer past its deadline and before the timer fires is accepted; why safe; what workers must not assume.
+- **I5** (`Invariants.fencingSound`) over `WriteLog`, fed by `SimDataSource` only when a connection's `commit()` succeeds and by `RecordingHistoryStore` (which announces the writer's range id). A rolled-back write never appears (test; mutation "log at begin" turns it red).
+- **Fault framework** (`Faults`, `InjectedFault`, `Options.withFaults`, `Main --faults`) and **fault 1, duplicated task** (an unstarted outbox row is armed, redelivered after its first start; 22-31 per seed over seeds 1-6 x 100 workflows, 2x3, 0 violations; engine mutation "a started task can be started again" turns `aDuplicatedTaskIsStartedOnce` and the driver test red).
+
+**Engine finding (fault 2, commit then exception): STOPPED, nothing changed in a write path.** When a store write commits and then `commit()` throws (a lost ack), the timer rows written in that transaction are never put in the in-memory timer heap: `timers.schedule` runs only after `history.append/change` returns, and the heap is rebuilt only when a shard is adopted. Outbox rows survive (the scan requeues them); timer rows do not. Directed repro (`aCommitFollowedByAnExceptionLosesNothing`, now `@Disabled`, fails at k=1): the workflow-task poll commits `WorkflowTaskStarted` and a `WORKFLOW_TASK_TIMEOUT` row (task 16777217, kind 4, started_event_id 2), the poll throws, history has the Started event, `timer_tasks` has the row, the heap is `[]`, the outbox is empty, and 60 virtual seconds later `runDue` handles 0; the run stays RUNNING. I4 does not flag it (the row exists), I1 and O1 do at quiescence.
+Seeded repro: `./gradlew :dwe-sim:sim --args="--seeds 1-1 --workflows 20 --servers 2 --shards 3 --faults COMMIT_EXC"` fails seed 1: 25 faults fired, 14 surfaced (POLL_WT 8, POLL_ACT 6: exactly the two calls that return a response and write a timer), 20 runs, 6 completed, 2 failed, 12 stuck, never quiescent (13,000 steps, cap). Trace head: `14 FAULT_ARMED COMMIT_EXC`, `15 FIRE`, `16 FAULT_SURFACED POLL_WT DatabaseException: append failed`, `17 FAULT_COMMIT_EXC exception after the commit of append wf-2`, later wf-8 and wf-15 starts committed then threw (these recover: the outbox row is requeued by the scan).
+Faults 3-6, the I5 plant (needs fault 6), the 30-seed fault run, the review, the matrix and the full suite were not done.
+
 ## 2026-12-30 — Phase 4 checkpoint S2a: O1 attempts, late and duplicate answers, mid-run I4, a rare planted bug, I2
 
 Built (all in `dwe-sim`; no engine code changed: `git diff c52ec72 HEAD -- dwe-server dwe-common dwe-sdk` is empty; no existing test edited):

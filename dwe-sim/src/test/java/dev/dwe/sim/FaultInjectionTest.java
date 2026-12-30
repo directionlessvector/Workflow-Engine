@@ -62,4 +62,86 @@ class FaultInjectionTest {
         assertThat(b.traceHash()).isEqualTo(a.traceHash());
         assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
     }
+
+    // ------------------------------------------------------------------ 2. commit, then an exception
+
+    private static final dev.dwe.sdk.internal.WorkflowDefinition DEFINITION =
+            dev.dwe.sdk.internal.WorkflowDefinition.of(SimWorkflow.class, SimWorkflowImpl::new);
+
+    private static void tolerating(Runnable op) {
+        try {
+            op.run();
+        } catch (RuntimeException e) {
+            if (!InjectedFault.in(e)) {
+                throw e;
+            }
+        }
+    }
+
+    /** Healthy workers, the scan and the timers, with a retry after every injected failure, until the run closes or the budget ends. */
+    private static boolean driveToTheEnd(SimCluster c, java.util.UUID runId) {
+        var server = c.server(0);
+        for (int i = 0; i < 300; i++) {
+            tolerating(() -> {
+                try {
+                    var wt = server.workflows().pollWorkflowTask(POLL);
+                    if (wt.isPresent()) {
+                        var t = wt.get();
+                        server.workflows().completeWorkflowTask(new dev.dwe.common.api.RespondWorkflowTaskCompletedRequest(t.taskToken(),
+                                dev.dwe.sdk.internal.WorkflowReplayer.replay(DEFINITION, t.taskToken().runId(), t.history())));
+                    }
+                    var act = server.workflows().pollActivityTask(POLL);
+                    if (act.isPresent()) {
+                        server.workflows().completeActivityTask(new dev.dwe.common.api.RespondActivityTaskCompletedRequest(
+                                act.get().taskToken(), com.fasterxml.jackson.databind.node.TextNode.valueOf("r0")));
+                    }
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                } catch (dev.dwe.server.service.StaleTaskException refused) {
+                    // an answer for a task that already moved on: expected after a lost response
+                }
+            });
+            c.advanceAll(java.time.Duration.ofSeconds(1));
+            tolerating(() -> server.timers().runDue());
+            tolerating(() -> server.scanner().scanOnce());
+            var rows = new org.springframework.jdbc.core.JdbcTemplate(c.dataSource())
+                    .queryForList("SELECT state FROM workflow_executions WHERE run_id = ?", Integer.class, runId);
+            if (!rows.isEmpty() && rows.get(0) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * FINDING (S2b), reproduced here for every k >= 1: when the commit of a store write succeeds and then throws, the timer rows
+     * written in that transaction are never put in the in-memory heap (WorkflowService/ActivityService call timers.schedule only
+     * after history.append/change returns), and nothing reloads them until the shard is next adopted. At k=1 the workflow-task
+     * poll commits WorkflowTaskStarted and its WORKFLOW_TASK_TIMEOUT row, the response is lost, and no worker has the task and
+     * no timer will ever time it out. Disabled until the owner decides how to handle it; see docs/07-progress.md.
+     */
+    @org.junit.jupiter.api.Disabled("engine finding: a timer row written by a commit that then throws is never scheduled in memory")
+    @Test
+    void aCommitFollowedByAnExceptionLosesNothing() {
+        // the k-th committed store write of one workflow's life succeeds and then reports failure; for every k the run must still complete
+        SimCluster c = Clusters.get(1, 1);
+        var plan = new Plan(List.of(new Plan.Step(false, 0, 3, 10, List.of(Plan.Behavior.OK, Plan.Behavior.OK, Plan.Behavior.OK))));
+        int firedCount = 0;
+        for (int k = 0; k < 12; k++) {
+            c.reset(1);
+            c.faults().armCommitException(k);
+            java.util.UUID[] run = new java.util.UUID[1];
+            tolerating(() -> run[0] = c.server(0).workflows().start(new StartWorkflowRequest("commit-exc", SimWorkflow.TYPE,
+                    SimWorkflow.TASK_QUEUE, dev.dwe.common.json.DweJson.mapper().valueToTree(plan.input()), null, null)).runId());
+            if (run[0] == null) { // the start itself was the faulted commit: the run exists, the response was lost
+                run[0] = new org.springframework.jdbc.core.JdbcTemplate(c.dataSource())
+                        .queryForObject("SELECT run_id FROM workflow_executions WHERE workflow_id = 'commit-exc'", java.util.UUID.class);
+            }
+            boolean closed = driveToTheEnd(c, run[0]);
+            boolean fired = !c.faults().drain().isEmpty();
+            firedCount += fired ? 1 : 0;
+            assertThat(closed).as("k=%d: the run still completes after a commit followed by an exception (fault fired=%s)", k, fired).isTrue();
+        }
+        assertThat(firedCount).as("the fault fired for most commit points").isGreaterThan(6);
+    }
 }

@@ -124,6 +124,7 @@ public final class Driver {
     private final Deque<String> tail = new ArrayDeque<>();
     private final Map<String, Long> opNanos = new TreeMap<>();
     private String lastOp = "";
+    private String attempting = "";
     private int started;
     private int duplicates;
     private int steps;
@@ -163,6 +164,7 @@ public final class Driver {
                 sampleMidRun();
             }
         }
+        cluster.faults().disarm();
         if (quiescent) {
             drainHeldAnswers();
         }
@@ -209,29 +211,45 @@ public final class Driver {
         int x = rnd.nextInt(total);
         try {
             if ((x -= startW) < 0) {
+                attempting = "START";
                 start();
             } else if ((x -= 14) < 0) {
+                attempting = "POLL_WT";
                 pollWorkflowTask();
             } else if ((x -= answerWt) < 0) {
+                attempting = "ANSWER_WT";
                 answerWorkflowTask();
             } else if ((x -= 12) < 0) {
+                attempting = "POLL_ACT";
                 pollActivityTask();
             } else if ((x -= answerAct) < 0) {
+                attempting = "ANSWER_ACT";
                 answerActivityTask();
             } else if ((x -= 8) < 0) {
+                attempting = "ADVANCE";
                 advance();
             } else if ((x -= 8) < 0) {
+                attempting = "FIRE";
                 fireTimers();
             } else if ((x -= 2) < 0) {
+                attempting = "SCAN";
                 scan();
             } else if ((x -= dup) < 0) {
+                attempting = "DUP_START";
                 duplicateStart();
             } else {
+                attempting = "FAULT";
                 faultStep();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
+        } catch (RuntimeException e) {
+            if (!InjectedFault.in(e)) {
+                throw e;
+            }
+            // the engine committed and then reported a failure: the caller does not know what happened, and carries on
+            log("FAULT_SURFACED", attempting + " " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
     }
 
@@ -248,6 +266,10 @@ public final class Driver {
         String kind = kinds.get(rnd.nextInt(kinds.size()));
         switch (kind) {
             case Faults.DUP_TASK -> armDuplicate();
+            case Faults.COMMIT_EXC -> {
+                cluster.faults().armCommitException();
+                log("FAULT_ARMED", Faults.COMMIT_EXC + " the next store write will commit and then throw");
+            }
             default -> log("FAULT_SKIPPED", kind + " is not implemented yet");
         }
     }
@@ -306,6 +328,14 @@ public final class Driver {
             expected.put(response.runId(), plan.expected());
             log("START", id + " run=" + response.runId());
         } catch (RuntimeException e) {
+            if (InjectedFault.in(e)) { // committed, response lost: find the run it made, as a client retrying with the id would
+                UUID run = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).queryForObject(
+                        "SELECT run_id FROM workflow_executions WHERE workflow_id = ? AND state = 0", UUID.class, id);
+                plans.put(run, plan);
+                expected.put(run, plan.expected());
+                log("START", id + " committed, then threw; run=" + run);
+                return;
+            }
             violations.add(new Violation("SIM", id, null, "start threw " + e));
             log("START", id + " threw " + e.getClass().getSimpleName());
         }
@@ -558,7 +588,9 @@ public final class Driver {
     }
 
     private void refused(String kind, TaskToken token, RuntimeException e, String op) {
-        if (isExpectedRefusal(e)) {
+        if (InjectedFault.in(e)) {
+            log(op, describe(token) + " outcome unknown: " + e.getClass().getSimpleName() + " after commit");
+        } else if (isExpectedRefusal(e)) {
             rejected.merge(kind + ":" + e.getClass().getSimpleName(), 1, Integer::sum);
             log(op, describe(token) + " rejected " + e.getClass().getSimpleName());
         } else {

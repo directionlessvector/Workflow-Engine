@@ -23,6 +23,7 @@ public final class Faults {
 
     private final List<Fired> fired = new ArrayList<>();
     private boolean commitArmed;
+    private int commitSkip;
 
     public static Set<String> parse(String spec) {
         if (spec == null || spec.isBlank() || spec.equals("none")) {
@@ -44,7 +45,13 @@ public final class Faults {
 
     /** The next committed store write is followed by an {@link InjectedFault}. */
     public synchronized void armCommitException() {
+        armCommitException(0);
+    }
+
+    /** The store write after the next {@code skip} committed ones is followed by an {@link InjectedFault}. */
+    public synchronized void armCommitException(int skip) {
         commitArmed = true;
+        commitSkip = skip;
     }
 
     public synchronized void disarm() {
@@ -53,7 +60,9 @@ public final class Faults {
 
     /** Called by the DataSource right after a store write's commit succeeded. */
     synchronized void afterStoreCommit(String what) throws InjectedFault {
-        if (commitArmed) {
+        if (commitArmed && commitSkip > 0) {
+            commitSkip--;
+        } else if (commitArmed) {
             commitArmed = false;
             record(COMMIT_EXC, "exception after the commit of " + what);
             throw new InjectedFault("injected: connection lost after commit of " + what);
