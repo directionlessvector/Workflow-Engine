@@ -505,6 +505,30 @@ public final class HistoryStore {
         }
     }
 
+    /**
+     * The shard's remaining outbox rows created more than {@code age} ago, oldest first (the transfer scan). The age is
+     * measured by the database's clock, the one that stamped {@code created_at}, so a push that is about to happen is not raced.
+     */
+    public List<TransferTask> loadTransferTasksOlderThan(int shardId, java.time.Duration age) {
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT task_id, kind, workflow_id, run_id,"
+                        + " scheduled_event_id, task_queue FROM transfer_tasks WHERE shard_id = ?"
+                        + " AND created_at < now() - make_interval(secs => ?) ORDER BY task_id")) {
+            ps.setInt(1, shardId);
+            ps.setDouble(2, age.toNanos() / 1e9);
+            List<TransferTask> tasks = new java.util.ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    tasks.add(new TransferTask(shardId, rs.getLong(1), rs.getInt(2), rs.getString(3),
+                            rs.getObject(4, UUID.class), rs.getLong(5), rs.getString(6)));
+                }
+            }
+            return tasks;
+        } catch (SQLException e) {
+            throw new DatabaseException("scan transfer tasks failed", e);
+        }
+    }
+
     public List<Event> readHistory(int shardId, String workflowId, UUID runId) {
         try (Connection c = dataSource.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT payload::text FROM history_events"

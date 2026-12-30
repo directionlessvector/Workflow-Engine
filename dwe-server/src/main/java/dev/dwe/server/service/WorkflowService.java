@@ -129,6 +129,8 @@ public class WorkflowService {
                 response = startWorkflowTask(task, request.workerId());
             } catch (ShardNotOwnedException lost) {
                 continue; // the shard was relinquished while the task was queued: it is the new owner's now
+            } finally {
+                matching.release(task); // started, stale, or requeued: the scan may consider it again
             }
             if (response.isPresent()) {
                 return response;
