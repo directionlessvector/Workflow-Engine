@@ -1,8 +1,10 @@
 package dev.dwe.server.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zaxxer.hikari.HikariDataSource;
 import dev.dwe.common.json.DweJson;
 import dev.dwe.server.history.HistoryStore;
+import dev.dwe.server.shard.LeasePool;
 import dev.dwe.server.shard.ShardBootstrap;
 import dev.dwe.server.shard.ShardLeaseRepository;
 import java.time.Clock;
@@ -33,12 +35,22 @@ public class ServerConfig {
         return new ShardBootstrap(dataSource);
     }
 
+    @Bean(destroyMethod = "close")
+    LeasePool leasePool(
+            DataSource mainPool,
+            @Value("${dwe.db.idle-in-transaction-timeout:10s}") String idleInTransactionTimeout)
+            throws java.sql.SQLException {
+        HikariDataSource main = mainPool.unwrap(HikariDataSource.class);
+        return new LeasePool(main.getJdbcUrl(), main.getUsername(), main.getPassword(),
+                "SET idle_in_transaction_session_timeout = '" + idleInTransactionTimeout + "'");
+    }
+
     @Bean
     ShardLeaseRepository shardLeaseRepository(
-            DataSource dataSource,
+            LeasePool leasePool,
             @Value("${dwe.shard.lease-ttl:30s}") Duration leaseTtl,
             @Value("${dwe.shard.lock-timeout:2s}") Duration lockTimeout) {
-        return new ShardLeaseRepository(dataSource, leaseTtl, lockTimeout);
+        return new ShardLeaseRepository(leasePool.dataSource(), leaseTtl, lockTimeout);
     }
 
     @Bean
