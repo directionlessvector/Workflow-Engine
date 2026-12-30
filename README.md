@@ -5,13 +5,15 @@ A from-scratch durable execution engine in Java — a minimal, honest Temporal.
 It is being built to run multi-step business processes so they finish correctly even
 when servers crash, restart, or time out halfway through.
 
-> **Status (2026-12-29).** Phases 0 and 1 are built and tested. A two-activity workflow
-> (`placeOrder`) runs end to end against a real Postgres, with the history written through
-> a fenced, conditional write path, and a worker killed between its two activities is
-> replaced and the first activity runs once. Activity retries, timeouts, timers,
-> non-determinism detection, idempotency keys, shard failover, the chaos suite and every
-> number on this page are **design targets** until their phase passes. "The core idea" and "Architecture at a glance" below
-> describe that design, not shipped behaviour. See [Status](#status).
+> **Status (2026-12-30).** Phases 0, 1 and 2 are built, and their exit criteria pass against real
+> processes (the server's jar, workers, a Postgres container, SIGKILL). A workflow survives a worker
+> killed between activities, in the middle of an activity, or during a five-second sleep, and a server
+> killed with an activity retry and a timer pending. Non-deterministic workflow code is detected without
+> corrupting history, activity retries use one idempotency key on every attempt, and a workflow task that
+> keeps failing retries with growing backoff until the code is fixed. Not built: multiple shards and
+> failover (Phase 3), the chaos and simulation suite (Phase 4), `ContinueAsNew`, rate limits and the sticky
+> cache (Phase 5), load results and the AWS deployment (Phase 6), Kafka. Every number on this page is
+> `TBD` until a run produces it. See [Status](#status).
 
 **Stack:** Java 21 · Spring Boot 3 · PostgreSQL (built) · Kafka (planned, Phase 3, on the
 cut list) · AWS (ECS, MSK, RDS, S3) and Terraform (planned, Phase 6, on the cut list)
@@ -42,7 +44,7 @@ DWE's goal is to solve it once, for every process.
 
 ## The core idea
 
-*Design. Phase 1 is the first proof.*
+*Built. Phases 1 and 2 prove it with killed processes.*
 
 Workflow code is a **pure function of its event history**.
 
@@ -62,7 +64,7 @@ crash never happened.
 
 ## Architecture at a glance
 
-*Design. Only the schema and the event and command types exist today.*
+*Built for a single shard: frontend API, history, in-process matching, timer processor and worker. Multiple shards and failover are Phase 3; Kafka task transfer is planned.*
 
 ```
             ┌──────────────┐        ┌──────────────┐        ┌──────────────┐
@@ -83,8 +85,9 @@ replays, and whatever the code does next it reports back as **commands**
 (`ScheduleActivityTask`, `StartTimer`, `CompleteWorkflowExecution`). The server validates
 those commands against history and appends them as events.
 
-Two invariants carry the whole design. Both are targets: built in Phase 1, proven by
-the tests in Phases 1 to 4.
+Two invariants carry the whole design. Both are built. The fence being a lock is tested with two real
+connections (Phase 1). A stale owner shutting itself down after a pause is Phase 3, and behaviour under
+random kills is Phase 4.
 
 1. **The history append and the outbound task row are written in one transaction.**
    A separate processor moves the row to the task queue. The task is never lost; at
@@ -101,7 +104,7 @@ the tests in Phases 1 to 4.
 |---|---|---|
 | 0 | Skeleton + schema | done (2026-12-29) |
 | 1 | Single-shard core loop | done (2026-12-29); gaps in docs/07-progress.md |
-| 2 | Determinism + idempotency | not started |
+| 2 | Determinism + idempotency | done (2026-12-30); gaps in docs/07-progress.md |
 | 3 | Sharding, leases, fencing | not started |
 | 4 | Chaos + deterministic simulation | not started |
 | 5 | Scale: sticky cache, continueAsNew, backpressure | not started |
@@ -136,7 +139,7 @@ See [docs/04-phases.md](docs/04-phases.md) for exit criteria and
 | [05-testing.md](docs/05-testing.md) | Invariants, replay fixtures, chaos, load |
 | [06-decisions.md](docs/06-decisions.md) | ADRs: what was chosen and what was given up |
 | [07-progress.md](docs/07-progress.md) | Running build log |
-| [08-interview-notes.md](docs/08-interview-notes.md) | Pitch, Q&A drills, resume bullets (claims tagged TARGET until proven) |
+| [08-interview-notes.md](docs/08-interview-notes.md) | Pitch, Q&A drills, resume bullets, and a ledger of what each claim is proven by |
 
 ---
 
@@ -164,13 +167,14 @@ in `docs/superpowers/plans/` and the durable outcome of each plan is logged in
 
 ## Running locally
 
-Works today (Phases 0 and 1):
+Works today (Phases 0 to 2):
 
 ```bash
 docker compose up -d postgres             # Postgres 16; Kafka arrives with Phase 3
 ./gradlew :dwe-server:bootRun             # server on :8080, GET /actuator/health
 ./gradlew test                            # needs Docker; includes the end-to-end and worker-kill tests
-./gradlew :dwe-examples:test --tests '*WorkerKillTest'   # the exit criterion with real processes
+./gradlew :dwe-examples:test --tests '*WorkerKillTest'   # Phase 1 exit: kill a worker between activities
+./gradlew :dwe-examples:test --tests '*Phase2ExitTest'   # Phase 2 exits and the worker and server kill tests
 ```
 
 Planned, does not exist yet:

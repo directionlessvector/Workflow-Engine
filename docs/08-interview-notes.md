@@ -2,10 +2,11 @@
 
 How to talk about this. The project is only worth what you can explain in the room.
 
-> **Status as of 2026-12-29.** Phase 0 is built: Gradle skeleton, Spring Boot health
-> endpoint, the Postgres schema, and the event and command types. **Nothing else in this
-> file is built or measured yet.** Every claim that is not yet true carries a
-> **[TARGET · Phase N]** tag naming the phase whose exit criterion will prove it.
+> **Status as of 2026-12-30.** Phases 0, 1 and 2 are built and their exit criteria pass; the
+> claims ledger below says which test proves each one. **Not built or measured:** multiple shards and
+> failover (Phase 3), the chaos and simulation suite (Phase 4), `ContinueAsNew`, rate limits and the
+> sticky cache (Phase 5), load numbers (Phase 6), Kafka and AWS. Every claim that is not yet true carries
+> a **[TARGET · Phase N]** tag naming the phase whose exit criterion will prove it.
 >
 > **The rule:** do not say a tagged sentence out loud, or put it on a resume, until its
 > tag is gone. Remove a tag only when the named exit criterion passes and the evidence
@@ -39,28 +40,39 @@ How to talk about this. The project is only worth what you can explain in the ro
 > when a server dies halfway through. You end up charged but not shipped. Teams patch
 > it with status columns and cron sweepers, and it stays buggy.
 >
-> I built a durable execution engine that solves it generically.
-> Workflow code is written as ordinary sequential Java, but the engine records every
-> step to an append-only history. After a crash, a different worker replays that
-> history: each completed step returns its stored result instead of running again, so
-> execution fast-forwards to exactly where it died and continues. To the user's code,
-> the crash never happened. (Proven in Phase 1 for a worker killed between two activities: a
-> second worker finishes the run and the first activity ran once. A kill mid-activity is Phase 2, and proven there: see the ledger.)
+> I built a durable execution engine for it. Workflow code is written as ordinary
+> sequential Java, but the engine records every step to an append-only history in
+> Postgres. After a crash, a different worker replays that history: each completed step
+> returns its stored result instead of running again, so execution fast-forwards to
+> exactly where it died and continues. I test that with real processes and SIGKILL: a
+> worker killed between two activities, a worker killed in the middle of one, a worker
+> killed during a five-second sleep, and the server itself killed with an activity retry
+> and a timer pending. Every one of those runs finishes.
 >
 > The interesting problems were the ones replay creates. Workflow code has to be
-> deterministic, so I built runtime divergence detection.
-> Side effects can still duplicate in the window between doing something and recording
-> it, so the engine hands every activity a stable idempotency key.
-> And two processes can both think they own a shard after
-> a GC pause, so every write is fenced with a lease token checked in the database.
-> **[TARGET · stale-owner shutdown: Phase 3, exit 1]**
+> deterministic, so on every replay the worker compares what the code does with what
+> history recorded, and any divergence fails the workflow task without touching the
+> history. Side effects can still duplicate in the window between doing something and
+> recording it, so the engine hands every activity a stable idempotency key, the same on
+> every retry. When I kill a worker in the middle of a downstream call, the downstream
+> sees the call twice with one key. And a shard has a single writer at a time: every
+> history write checks the shard's lease token under a shared lock, so a new owner cannot
+> take over between a write's check and its commit.
 >
-> I validated it with a seeded simulation harness that kills workers and shard owners at
-> random — `<W>` workflows, `<K>` induced failures, `<V>` invariant violations, and any
-> failure reproduces exactly from its seed. **[TARGET · Phase 4, exits 1–2. The plan is
-> 10,000 workflows and zero violations; those are goals, not results.]**
+> A bug in workflow code and a failing activity are handled in opposite ways on purpose.
+> A workflow task that keeps failing retries forever with growing backoff and the run
+> stays alive until the code is fixed. An activity exhausts its retry policy and then
+> fails the run with its original cause.
 
 Then stop. Let them pick the thread.
+
+**Not in the pitch until proven.** These are the sentences that were cut because no test proves them yet:
+
+- A stale shard owner notices after a pause and shuts itself down; lease renewal and failover.
+  **[TARGET · Phase 3, exit 1]**
+- A seeded simulation harness that kills workers and shard owners at random, with `<W>` workflows, `<K>`
+  induced failures and `<V>` invariant violations, and any failure reproducible from its seed.
+  **[TARGET · Phase 4, exits 1–2. The plan is 10,000 workflows and zero violations; those are goals, not results.]**
 
 ---
 
@@ -102,7 +114,9 @@ with backoff and leaves the run stalled but alive, because a code bug is fixable
 failing 10,000 live business processes over a null pointer is worse than stalling them
 until a patch ships. An activity failure exhausts its retry policy and then fails the
 run, because that's the outside world saying no, which is information the workflow needs.
-(`Phase2ExitTest`, exits 2 and 5, against real processes.)
+Both behaviours are tested against real processes: an always-failing activity fails the run
+with its original cause after its attempts, and a workflow task that always throws keeps
+retrying with growing backoff, the run stays `RUNNING`, and it completes once the code is fixed.
 
 **"What breaks at scale?"**
 
@@ -113,9 +127,9 @@ It's not transparent — the workflow author has to structure for it.
 **[TARGET · Phase 5, exit 2: limits and `ContinueAsNew` are not built.]**
 
 Second, timer herds. 100,000 workflows sleeping until midnight all wake at once, so
-firing is rate-limited per shard with jitter, and timers are specified as
-late-but-never-early. **[TARGET · Phase 5, exit 4. The timer processor itself is
-Phase 2; the rate limit and jitter are Phase 5.]**
+timers are specified as late-but-never-early, and the timer processor is built that way: it
+reloads from the `timer_tasks` table after a restart, which a killed-server test exercises.
+Rate-limiting the herd per shard with jitter is not built. **[TARGET · Phase 5, exit 4: the rate limit and jitter.]**
 
 **"How do you deploy a change to workflow code?"**
 
@@ -123,11 +137,13 @@ This is the hardest part and I'll be honest that I documented it rather than ful
 building it. Three strategies: version markers in code, which leaves permanent `if
 (version == 1)` branches; build-ID pinning, which means keeping old workers alive until
 old runs drain, potentially for weeks; or drain-and-cut-over, which costs deployment
-velocity. I built the marker plumbing that makes the first possible.
-**[TARGET · Phase 2: today only the `MarkerRecorded` event and `RecordMarker` command
-types exist; nothing records or reads a marker.]** There's no clean answer, and claiming
-otherwise would be the wrong signal. (The documented-not-built part is true today: see
-failure mode 8 and ADR-011.)
+velocity. I built the marker plumbing that makes the first possible: `Workflow.sideEffect`
+records its value as a marker in history and a replay reads the recorded value back, and the
+server turns a `RecordMarker` command into a `MarkerRecorded` event. That is tested at the SDK
+level and in the server's command applier; no test runs a marker through a real server and
+worker, and there is no versioning API on top of it. **[TARGET · versioning: not built.]**
+There's no clean answer, and claiming otherwise would be the wrong signal. The strategies
+themselves are documented, not built: see failure mode 8 and ADR-011.
 
 **"What would you do differently?"**
 
@@ -156,8 +172,8 @@ If asked to draw it, go in this order and stop after each to check they're with 
 Do not start at the shard diagram. Starting with infrastructure before the replay idea
 loses the room.
 
-This is a drawing of the design. Say "this is how it works" only for steps 1–4 after
-Phase 1 passes; until then say "this is the design".
+Say "this is how it works" for steps 1–4: the replay loop is built and its kill tests pass. Say
+"this is the design" for anything about multiple shards, failover or Kafka.
 
 ---
 
@@ -178,7 +194,8 @@ run, and say what hardware produced it. If a bullet cannot be completed, drop it
 > - Made activity side effects safe under worker and coordinator failure using
 >   lease-fenced shard writes, transactional-outbox task dispatch, and stable
 >   per-activity idempotency keys, so a downstream that honours the key applies each
->   effect once. **[TARGET · Phases 1–3]**
+>   effect once. **[TARGET · Phase 3, exit 1: failover of a stale owner. The key, the outbox and
+>   the worker and server kill tests are proven; see the ledger.]**
 > - Validated with a seeded deterministic simulation harness injecting worker kills,
 >   lease expiries, and duplicate deliveries: `<W>` workflows, `<K>` induced failures,
 >   `<V>` violations of seven state-machine invariants, with every failure reproducible
@@ -197,8 +214,7 @@ the downstream.
 ## One-liners worth having ready
 
 - *"Replay isn't the recovery path, it's the normal path — which is why recovery is
-  well-tested by construction."* **[TARGET · Phase 1: it is a design argument until the
-  worker-kill test passes.]**
+  well-tested by construction."* The kill tests in the ledger exercise exactly that path.
 - *"Fencing tokens give you a correct state machine; idempotency keys give you correct
   effects."*
 - *"Schedule-to-start latency is the saturation signal. If it climbs, you're
