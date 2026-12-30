@@ -85,7 +85,16 @@ class FailoverCompletesWorkflowsTest {
         assertEquals(1, history(client, "sleep-1", sleeping, Event.TimerFired.class).size(), "the sleep ended once");
         assertEquals(2, history(client, "retry-1", retrying, Event.ActivityTaskStarted.class).get(0).attempt(), "the retry ran as attempt 2, once");
         for (var e : orders.entrySet()) {
-            assertEquals(PlaceOrderEndToEndTest.EXPECTED_HISTORY, PlaceOrderEndToEndTest.describe(client.getHistory(e.getKey(), e.getValue()).events()), e.getKey());
+            var events = client.getHistory(e.getKey(), e.getValue()).events();
+            for (int i = 0; i < events.size(); i++) {
+                assertEquals(i + 1, events.get(i).eventId(), e.getKey() + ": event ids are dense");
+            }
+            // A workflow task that was in flight on the dead server loses its answer, times out and is redelivered: that adds
+            // one WorkflowTaskTimedOut and nothing else, and how many orders are mid-flight at the kill depends on timing.
+            // Without that one event the history is exactly the one a run with no failure produces.
+            assertEquals(withoutIds(PlaceOrderEndToEndTest.EXPECTED_HISTORY),
+                    withoutIds(PlaceOrderEndToEndTest.describe(events)).stream().filter(d -> !d.equals("WorkflowTaskTimedOut")).toList(),
+                    e.getKey());
         }
         // one idempotency key per keyed activity, however many attempts ran and whichever server was serving them
         Set<String> keys = new TreeSet<>();
@@ -100,6 +109,10 @@ class FailoverCompletesWorkflowsTest {
             expected.add(IdempotencyKey.of(e.getValue(), scheduled));
         }
         assertEquals(expected, keys, "exactly one key per keyed activity");
+    }
+
+    private static List<String> withoutIds(List<String> described) {
+        return described.stream().map(d -> d.replaceFirst("^\\d+ ", "")).toList();
     }
 
     private static UUID start(DweClient client, String id, String type, Object input) {

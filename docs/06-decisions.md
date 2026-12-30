@@ -752,3 +752,29 @@ a reset connection) is not retried by the forwarder: it answers 503 `SHARD_UNAVA
 safe one. *Rejected: retrying ambiguous outcomes in the forwarder.* A start with no request id could then start a second run.
 Safety of the caller's retry is pinned by `RetryAfterCommitTest`: a repeated start returns the same run, a repeated workflow-task
 complete or fail and a repeated activity fail are 409 `STALE_TASK`, and the stored state is identical before and after.
+
+## ADR-026 — The transfer scan has no ack level, and reload time is measured around the whole swap
+
+**Context.** A task is pushed to matching after commit and loaded when a shard is acquired. Nothing re-found an outbox row whose push
+was lost while the process lived. Phase 3 also promised a reload time (exit 2) and needed a definition of it.
+
+**Decision.**
+1. `TransferScanner` runs per server over the shards it owns. Each pass reads the shard's remaining `transfer_tasks` rows older than
+   `dwe.transfer.scan-age` (2 s, by the database's clock) and queues each one matching does not already hold: queued, or handed to a poller
+   whose start write has not finished (`MatchingService` keeps a set of queued refs and a count of being-started refs; the poll loops
+   release in `finally`). `shards.transfer_ack_level` stays unused. Rows are deleted by the transaction that appends the Started event
+   (ADR-016), so what remains is what still needs delivering. A start that finds its row **stale** (run closed, task moved on) now deletes the
+   row in a fenced one-row transaction; without that the scan would re-queue it every pass for the life of the run (found in review).
+2. Reload time is the interval from the lease being ours to the shard being published as serving: outbox load, timer load, matching and
+   heap rebuild, context swap. It is taken with `System.nanoTime` in `ShardManager.adopt`, kept as `ShardReload` (with the per-phase split),
+   logged as `shard_reload_ms`, and measured by `ShardReloadBenchmark` over 200 reloads of a 1,000-execution shard built through the service API.
+   It excludes failure detection and the lease wait; the failover time seen by a client (the TTL plus a tick) is a different number.
+
+**Rejected.**
+- *An ack level with a scan from it (Cadence-style).* A stored high-water mark must be advanced past rows that are still undelivered or
+  re-scanned, and it adds a write on the hot path. The row's own deletion already says "delivered", so the mark has nothing to add.
+- *Scanning every row with no age filter.* It would race a push that is about to happen and queue every fresh task twice.
+- *Measuring reload from the failure or from the lease wait.* Those are the TTL, which is a configuration, and would hide the code under test.
+
+**Consequence.** No §1 invariant changes. The scan only pushes in memory from rows that exist; it writes nothing, except the stale-row delete, which is
+fenced on `range_id` like every other state change. Cost: one indexed read per owned shard per second.
