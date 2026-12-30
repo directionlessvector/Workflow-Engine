@@ -46,18 +46,23 @@ public record Plan(List<Step> steps) {
         return attempt <= b.size() ? b.get(attempt - 1) : Behavior.OK;
     }
 
+    /** Completes iff every activity step has an OK attempt within its policy; each activity ends on its first OK attempt, or its last. Steps after a failing one never run. */
     public Expected expected() {
         List<String> results = new ArrayList<>();
+        List<Expected.ActivityRun> ran = new ArrayList<>();
         for (int i = 0; i < steps.size(); i++) {
             Step s = steps.get(i);
             if (s.sleep()) {
                 continue;
             }
-            if (!s.behaviors().contains(Behavior.OK)) {
-                return Expected.failed(); // every attempt fails or hangs: the policy is exhausted
+            int firstOk = s.behaviors().indexOf(Behavior.OK);
+            if (firstOk < 0) {
+                ran.add(new Expected.ActivityRun(i, s.maxAttempts()));
+                return Expected.failed(ran); // every attempt fails or hangs: the policy is exhausted, and nothing after runs
             }
+            ran.add(new Expected.ActivityRun(i, firstOk + 1));
             results.add("r" + i);
         }
-        return Expected.completed(String.join(",", results));
+        return Expected.completed(String.join(",", results), ran);
     }
 }

@@ -323,6 +323,52 @@ public final class Invariants {
             } else {
                 v.add(new Violation("O1", row.workflowId(), runId, terminal.getClass().getSimpleName() + "; planned " + want));
             }
+            if (terminal != null) {
+                v.addAll(activityRuns(row.workflowId(), runId, s.eventsOf(runId), want));
+            }
+        });
+        return v;
+    }
+
+    /**
+     * Per activity step: scheduled exactly once if the plan runs it and never if it does not, and ended on the planned
+     * attempt. History keeps one ActivityTaskStarted per activity (appended with the outcome) whose attempt is the one
+     * that ended it, so that field is the attempt count; a retry appends nothing.
+     */
+    private static List<Violation> activityRuns(String workflowId, UUID runId, List<Event> events, Expected want) {
+        List<Violation> v = new ArrayList<>();
+        Map<Long, Integer> stepOf = new java.util.HashMap<>(); // scheduled event id -> plan step
+        Map<Integer, Integer> scheduledTimes = new java.util.TreeMap<>();
+        for (Event e : events) {
+            if (e instanceof Event.ActivityTaskScheduled a) {
+                int step = a.input() == null ? -1 : a.input().asInt(-1);
+                stepOf.put(a.eventId(), step);
+                scheduledTimes.merge(step, 1, Integer::sum);
+            }
+        }
+        Map<Integer, Integer> attemptOf = new java.util.TreeMap<>();
+        for (Event e : events) {
+            if (e instanceof Event.ActivityTaskStarted st && stepOf.containsKey(st.scheduledEventId())) {
+                attemptOf.put(stepOf.get(st.scheduledEventId()), st.attempt());
+            }
+        }
+        Map<Integer, Integer> planned = new java.util.TreeMap<>();
+        want.activities().forEach(a -> planned.put(a.step(), a.attempts()));
+        scheduledTimes.forEach((step, times) -> {
+            if (!planned.containsKey(step)) {
+                v.add(new Violation("O1", workflowId, runId, "activity " + step + " was scheduled but is not in the plan (planned " + want + ")"));
+            } else if (times > 1) {
+                v.add(new Violation("O1", workflowId, runId, "activity " + step + " was scheduled " + times + " times"));
+            }
+        });
+        planned.forEach((step, attempts) -> {
+            if (!scheduledTimes.containsKey(step)) {
+                v.add(new Violation("O1", workflowId, runId, "activity " + step + " was planned but never scheduled"));
+            } else if (!attemptOf.containsKey(step)) {
+                v.add(new Violation("O1", workflowId, runId, "activity " + step + " has no ActivityTaskStarted; planned to end on attempt " + attempts));
+            } else if (!attemptOf.get(step).equals(attempts)) {
+                v.add(new Violation("O1", workflowId, runId, "activity " + step + " ended on attempt " + attemptOf.get(step) + "; planned attempt " + attempts));
+            }
         });
         return v;
     }
