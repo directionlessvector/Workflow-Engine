@@ -3,17 +3,17 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (Phase 3 checkpoint C built and verified; stopped for your review, D not started)
+**Last updated:** 2026-12-30 (Phase 3 closed in the docs; Phase 4 plan written, waiting for your approval; no Phase 4 code)
 
 ## What we are doing
-Phase 3 (sharding, leases, failover). Plan: `docs/superpowers/plans/2026-12-30-phase-3.md`.
-Checkpoints A, B and C are built. C awaits review. **Optional D (Kafka) has not started and needs your approval and ADR-027.**
+Phase 3 is closed (checkpoint C accepted; ADR-027 amends exit 3 to its scan form, Kafka deferred and still planned; `07-progress.md` ticks only what a named test proves).
+Phase 4 (chaos and deterministic simulation) is **planned, not started**: `docs/superpowers/plans/2026-12-30-phase-4.md`.
 
 ## Code area in focus
-- Just finished: review fixes (multi-seed client, 5 s forward deadline); C1 `TransferScanner`; C2 reload timing; C3 `SplitBrainTest`; C4 `FrozenOwnerTest`;
-  C5 `FailoverCompletesWorkflowsTest`; C6 `ShardReloadBenchmark`; reviewer findings fixed (stale outbox rows deleted, being-started count, body-bounded forward).
-- Verification: `clean test` 429 tests green (87/241/84/17); examples module 5 of 5 green; exit 2 p99 3.0 to 3.7 ms (target 500, MET, local container).
-- Next: nothing until the user reviews C. Then D (Kafka) only if approved, or amend exit 3 to its scan form by ADR.
+- Nothing in code. The plan proposes a serialised engine over real Postgres (option C), five checkpoints S0 to S4 with a stop after each, and four decisions D1 to D4 for you
+  (accept option C; what to do if I6 fails under clock skew; the reading of I2; a nightly workflow).
+- Likely first finding to expect: I6 (event time is the writing server's clock, no clamp). Changing it touches a write path: stop and ask.
+- Next: your review of the plan. Then S0 (engine seams: id supplier, background threads off, `Event.isTerminal`; the `dwe-sim` module; the fingerprint) only after approval.
 
 ## Done
 - Phase 0 and 1. CI workflow pushed; CI passed on `9b448ff`.
@@ -31,7 +31,7 @@ Checkpoints A, B and C are built. C awaits review. **Optional D (Kafka) has not 
 
 ## Not done / open
 - Checkpoint A e2e flake ("server did not become healthy", 1 run): probable cause found in C, a harness port that VS Code's helper already listened on (wildcard bind succeeds on macOS). Harness now probes ports. Not proven to be the A cause.
-- Phase 3: exits 1 and 2 are met; exit 3 is in its scan form only (broker-kill test needs D).
+- Phase 3 is closed. Exit 3 is met in its amended scan form (ADR-027); Kafka is deferred, not cut, and the README still says planned.
 - Failover test flake (root-caused, test fixed): a redelivered workflow task adds one `WorkflowTaskTimedOut` to an order history. See the last 07 entry.
 - Not bounded by the forward deadline: `directory.ownerOf`. `DweClient` tries its own base first. Scan query has no LIMIT.
 - `Phase2ExitTest` exit 7 is skipped on a two-server cluster (it is a failover case).
@@ -52,4 +52,4 @@ Update `docs/07-progress.md`, run `graphify update .`, commit with the Co-Author
 Subagent prompts carry the graphify rule.
 
 ## Next step
-Wait for the user to review checkpoint C. Do not start D unasked. Commits after `9b448ff` are not pushed.
+Wait for the user to review the Phase 4 plan and answer D1 to D4. Do not write Phase 4 code unasked. Commits after `9b448ff` are not pushed.

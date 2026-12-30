@@ -228,9 +228,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798617541.5045674,
-    "seen": 1798623700.757117,
-    "ast_hash": "8ffad414054cadcf57471ae3326d05f7",
+    "mtime": 1798636026.8455703,
+    "seen": 1798636248.727515,
+    "ast_hash": "1182bc084fcf1f73ca38b0b14a049543",
     "semantic_hash": ""
   },
   "docs/01-architecture.md": {
@@ -252,9 +252,9 @@
     "semantic_hash": ""
   },
   "docs/04-phases.md": {
-    "mtime": 1798635840.3015957,
-    "seen": 1798635841.5208771,
-    "ast_hash": "2c4da355e8da66156abf8a4d54eef2dc",
+    "mtime": 1798636026.846143,
+    "seen": 1798636248.7275178,
+    "ast_hash": "da8e03d144153741c0da842566f25f82",
     "semantic_hash": ""
   },
   "docs/05-testing.md": {
@@ -264,15 +264,15 @@
     "semantic_hash": ""
   },
   "docs/06-decisions.md": {
-    "mtime": 1798633600.4095304,
-    "seen": 1798635841.520878,
-    "ast_hash": "de50f28c18d43dfd6f8c5ea8af25283d",
+    "mtime": 1798636026.8490968,
+    "seen": 1798636248.727519,
+    "ast_hash": "f36abc64e75f9ba8293f667be6cf0d24",
     "semantic_hash": ""
   },
   "docs/07-progress.md": {
-    "mtime": 1798635840.301188,
-    "seen": 1798635841.520879,
-    "ast_hash": "012f9aa180432c4f7f987ce5419c9c99",
+    "mtime": 1798636026.84588,
+    "seen": 1798636248.727519,
+    "ast_hash": "f05a63390d0d478763025d9519fe0464",
     "semantic_hash": ""
   },
   "docs/08-interview-notes.md": {
@@ -1122,9 +1122,9 @@
     "semantic_hash": ""
   },
   "handsoff.md": {
-    "mtime": 1798635840.3022635,
-    "seen": 1798635841.520881,
-    "ast_hash": "64366f35d51a675efa8008d50cea0941",
+    "mtime": 1798636247.8454223,
+    "seen": 1798636248.7275221,
+    "ast_hash": "3e6e9b2c17147bdaf0415da0c8982346",
     "semantic_hash": ""
   },
   "dwe-server/src/test/java/dev/dwe/server/service/PollAndRetryFailureTest.java": {
@@ -1407,6 +1407,12 @@
     "mtime": 1798633452.9725547,
     "seen": 1798635841.520871,
     "ast_hash": "cdfb3f41863cc8087c2bfc9a08a68528",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-12-30-phase-4.md": {
+    "mtime": 1798636238.8579752,
+    "seen": 1798636248.7275221,
+    "ast_hash": "cff313126de8cc6686895d26ebfc671a",
     "semantic_hash": ""
   }
 }
