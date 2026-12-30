@@ -169,7 +169,12 @@ class InvariantCheckersTest {
     }
 
     static Snapshot.TimerRow timer(int kind) {
-        return new Snapshot.TimerRow(0, 200 + kind, t(5), "w", RUN, kind);
+        return new Snapshot.TimerRow(0, 200 + kind, t(5), "w", RUN, kind, null, 1);
+    }
+
+    /** An activity timer: {@code started} is the activity's scheduled event id (what timer_tasks.started_event_id holds). */
+    static Snapshot.TimerRow timer(int kind, long started) {
+        return new Snapshot.TimerRow(0, 200 + kind, t(5), "w", RUN, kind, started, 1);
     }
 
     static Snapshot withRows(List<Event> events, List<Snapshot.TransferRow> tr, List<Snapshot.TimerRow> ti) {
@@ -206,8 +211,8 @@ class InvariantCheckersTest {
         var events = List.<Event>of(started(1, 0), wtScheduled(2, 0), wtStarted(3, 0, 2), wtCompleted(4, 0, 2), actScheduled(5, 0));
         assertThat(Invariants.noLostWorkflow(withRows(events, List.of(), List.of()))).hasSize(1);
         assertThat(Invariants.noLostWorkflow(withRows(events, List.of(transfer(1, 5)), List.of()))).isEmpty();
-        assertThat(Invariants.noLostWorkflow(withRows(events, List.of(), List.of(timer(3))))).isEmpty(); // retry
-        assertThat(Invariants.noLostWorkflow(withRows(events, List.of(), List.of(timer(2))))).isEmpty(); // start-to-close
+        assertThat(Invariants.noLostWorkflow(withRows(events, List.of(), List.of(timer(3, 5))))).isEmpty(); // retry
+        assertThat(Invariants.noLostWorkflow(withRows(events, List.of(), List.of(timer(2, 5))))).isEmpty(); // start-to-close
     }
 
     @Test

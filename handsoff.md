@@ -3,10 +3,14 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-30 (Phase 4 checkpoint S2a built, stopped at STOP S2a for review)
+**Last updated:** 2026-12-30 (S2b in progress)
 
 ## What we are doing
 S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now checks attempts per activity, the driver plans LATE and DUPLICATE answers (accepted = `STALE` violation), I4 and I7 are sampled mid-run, I2 (CountingDownstream) exists, and a rare planted bug (`stale-attempt-accepted`, 23 of 100 seeds at 10 workflows) is recorded with a double-run proof. No engine code changed. Numbers: `docs/07-progress.md`. Plan: "S2a as built". S2b (faults, I5, clock skew, ADR-030 clamp) is NOT started.
+
+## S2b progress (resume here if stopped)
+- Part 1 done: I4 matches an activity timer to its activity by `started_event_id` (TimerRow has startedEventId, attempt); 15 fault-free seeds clean.
+- Order left: ADR note on late answers (Part 2), I5 + RecordingHistoryStore (Part 3), six faults one commit each (Part 4), 30-seed fault run, review, matrix, full suite.
 
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.

@@ -22,7 +22,8 @@ public record Snapshot(
 
     public record TransferRow(int shardId, long taskId, int kind, String workflowId, UUID runId, Long scheduledEventId) {}
 
-    public record TimerRow(int shardId, long taskId, Instant fireAt, String workflowId, UUID runId, int kind) {}
+    /** {@code startedEventId}: for an activity timer, the activity's scheduled event id; for a user timer, its TimerStarted event id. {@code attempt}: the attempt the timer concerns. */
+    public record TimerRow(int shardId, long taskId, Instant fireAt, String workflowId, UUID runId, int kind, Long startedEventId, int attempt) {}
 
     /** Everything, read as of one instant. */
     public static Snapshot load(DataSource ds) {
@@ -68,9 +69,9 @@ public record Snapshot(
                 (rs, i) -> new TransferRow(rs.getInt(1), rs.getLong(2), rs.getInt(3), rs.getString(4),
                         rs.getObject(5, UUID.class), (Long) rs.getObject(6)));
         List<TimerRow> timers = jdbc.query(
-                "SELECT shard_id, task_id, fire_at, workflow_id, run_id, kind FROM timer_tasks ORDER BY shard_id, task_id",
+                "SELECT shard_id, task_id, fire_at, workflow_id, run_id, kind, started_event_id, attempt FROM timer_tasks ORDER BY shard_id, task_id",
                 (rs, i) -> new TimerRow(rs.getInt(1), rs.getLong(2), rs.getTimestamp(3).toInstant(), rs.getString(4),
-                        rs.getObject(5, UUID.class), rs.getInt(6)));
+                        rs.getObject(5, UUID.class), rs.getInt(6), (Long) rs.getObject(7), rs.getInt(8)));
         return new Snapshot(runs, history, transfers, timers);
     }
 

@@ -220,8 +220,9 @@ public final class Invariants {
                 inFlight = true;
                 boolean hasRow = transfers.stream().anyMatch(t -> t.kind() == ACTIVITY_TRANSFER
                         && t.scheduledEventId() != null && t.scheduledEventId() == id);
-                boolean hasTimer = timers.stream().anyMatch(t -> t.kind() == ACTIVITY_SCHEDULE_TO_START
-                        || t.kind() == ACTIVITY_START_TO_CLOSE || t.kind() == ACTIVITY_RETRY);
+                boolean hasTimer = timers.stream().anyMatch(t -> (t.kind() == ACTIVITY_SCHEDULE_TO_START
+                        || t.kind() == ACTIVITY_START_TO_CLOSE || t.kind() == ACTIVITY_RETRY)
+                        && t.startedEventId() != null && t.startedEventId() == id); // this activity's timer, not any activity's
                 if (!hasRow && !hasTimer) {
                     v.add(new Violation("I4", r.workflowId(), r.runId(),
                             "activity " + id + " is open with no transfer row and no timeout or retry timer: nothing will run it"));
