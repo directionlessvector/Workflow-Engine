@@ -177,15 +177,15 @@ public final class WorkflowReplayer {
         return switch (c) {
             case Command.ScheduleActivityTask s -> e instanceof Event.ActivityTaskScheduled a
                     && s.activityType().equals(a.activityType())
-                    && java.util.Objects.equals(s.input(), a.input());
+                    && JsonValues.equalByValue(s.input(), a.input());
             case Command.StartTimer t -> e instanceof Event.TimerStarted ts
                     && t.timerId().equals(ts.timerId())
                     && t.fireAfter().equals(ts.fireAfter());
             case Command.RecordMarker m -> e instanceof Event.MarkerRecorded mr
                     && m.markerName().equals(mr.markerName())
-                    && java.util.Objects.equals(m.details(), mr.details());
+                    && JsonValues.equalByValue(m.details(), mr.details());
             case Command.CompleteWorkflowExecution done -> e instanceof Event.WorkflowExecutionCompleted wc
-                    && java.util.Objects.equals(done.result(), wc.result());
+                    && JsonValues.equalByValue(done.result(), wc.result());
             default -> false;
         };
     }

@@ -17,7 +17,7 @@ Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
 - Next: `dwe-server` (V2 migration, activity state machine in `activity_state`, timers).
 
 ## Done
-- Phase 0 and Phase 1 (exits 1 to 4 pass), CI workflow (`9b448ff`, not pushed, never run).
+- Phase 0 and Phase 1 (exits 1 to 4 pass), CI workflow (`9b448ff`, pushed; CI passed there).
 - Phase 2 checkpoint A (`0ad9fc0`): replay as event loop, `NonDeterminismException`, `now/sleep/
   randomUUID/newRandom/sideEffect`, `ActivityFailure`, destroy-safety fix for `catch (Throwable)`,
   new wire fields with golden fixtures. 237 tests, 0 failures.
@@ -31,7 +31,7 @@ Phase 2 (determinism detection, retries, timers, workflow-task failure). Plan:
   broken-then-fixed worker, kill mid-activity with at least 2 calls and 1 distinct key).
 - Worker leaves a throwing workflow, unknown type or failed activity unanswered until B.
 - No cap on leaked workflow threads (counter and WARN only). Ask the user if wanted.
-- Nothing is pushed; CI has never run.
+- `0ad9fc0` and later are not pushed yet; CI passed on `9b448ff`.
 
 ## Rules in force
 TDD (watch red first; mutate to prove green tests). No new dependencies without an ADR. Do not invent
