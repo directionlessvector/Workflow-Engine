@@ -27,9 +27,14 @@ checkers I1 I3 I4 I6 I7 and outcome check O1 are written and each was seen red, 
   5 of 5 consecutive full e2e runs green after fixing a flaky test (see the last 07 entry). 331 tests, 0 failures.
 
 - Phase 3 checkpoint C and review fixes, head `ae29d36`: `7739832` multi-seed, `760e6ab` forward deadline, `7230bae` C1, `47619f8` C2, `0579b8d` C3, `99055e0` C4,
-  `51c10af` C5, `afd5ee4` C6, `863afff` reviewer fixes, `3aa5b78` failover-test fix, `ae29d36` docs. Full suite 429 green; examples 5 of 5.
+- Phase 3 closed in the docs (`e7004f0`, ADR-027). Phase 4 plan `acc242c`, approved changes `7d5ac29`.
+- Phase 4 S0 `f6ddf58` (seams, `dwe-sim`, fingerprint, ADR-028/029). S1: `81acaf6` no wall-clock dependence, `d6efbba` driver and checkers, `b1e0c4e` review fixes, `2f5d746` docs.
+  Full suite 487 green (common 88, server 244, sdk 84, examples 17, sim 54), one run. 17.6 ms per workflow measured at 1,000 workflows.
 
 ## Not done / open
+- S1 open items: I4 is checked only on the final snapshot (sample it mid-run in S2); planted-bug seeds are recorded in `07-progress.md` but are not regression tests until S3;
+  `OwnerDirectory` still reads real nanos (the sim never reaches it); I1's double-terminal form has no planted bug; the 10,000-workflow run has not been done; no failover in the sim yet.
+- S2 starts with I6 shown red under clock skew, then ADR-030 (clamp, and it must say the clamp does not stop a skewed clock firing a timer early).
 - Checkpoint A e2e flake ("server did not become healthy", 1 run): probable cause found in C, a harness port that VS Code's helper already listened on (wildcard bind succeeds on macOS). Harness now probes ports. Not proven to be the A cause.
 - Phase 3 is closed. Exit 3 is met in its amended scan form (ADR-027); Kafka is deferred, not cut, and the README still says planned.
 - Failover test flake (root-caused, test fixed): a redelivered workflow task adds one `WorkflowTaskTimedOut` to an order history. See the last 07 entry.
