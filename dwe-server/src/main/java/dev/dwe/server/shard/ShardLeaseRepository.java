@@ -28,6 +28,7 @@ public final class ShardLeaseRepository {
             UPDATE shards
                SET range_id         = range_id + 1,
                    owner_id         = ?,
+                   owner_address    = ?,
                    lease_expires_at = now() + make_interval(secs => ?)
              WHERE shard_id = ?
                AND (lease_expires_at < now() OR (owner_id = ? AND range_id = ?))
@@ -49,7 +50,11 @@ public final class ShardLeaseRepository {
     }
 
     public Optional<ShardLease> acquire(int shardId, String ownerId, Long ownRangeId) {
-        return acquire(shardId, ownerId, ownRangeId, defaultLockTimeout);
+        return acquire(shardId, ownerId, ownRangeId, null, defaultLockTimeout);
+    }
+
+    public Optional<ShardLease> acquire(int shardId, String ownerId, Long ownRangeId, String address) {
+        return acquire(shardId, ownerId, ownRangeId, address, defaultLockTimeout);
     }
 
     /**
@@ -60,6 +65,11 @@ public final class ShardLeaseRepository {
      *     longer than {@code lockTimeout}
      */
     public Optional<ShardLease> acquire(int shardId, String ownerId, Long ownRangeId, Duration lockTimeout) {
+        return acquire(shardId, ownerId, ownRangeId, null, lockTimeout);
+    }
+
+    /** As above, and records {@code address} (null for none) as where the owner serves requests (ADR-024). */
+    public Optional<ShardLease> acquire(int shardId, String ownerId, Long ownRangeId, String address, Duration lockTimeout) {
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try (Statement s = c.createStatement()) {
@@ -81,13 +91,14 @@ public final class ShardLeaseRepository {
             }
             try (PreparedStatement ps = c.prepareStatement(ACQUIRE)) {
                 ps.setString(1, ownerId);
-                ps.setDouble(2, leaseTtl.toMillis() / 1000.0);
-                ps.setInt(3, shardId);
-                ps.setString(4, ownerId);
+                ps.setString(2, address);
+                ps.setDouble(3, leaseTtl.toMillis() / 1000.0);
+                ps.setInt(4, shardId);
+                ps.setString(5, ownerId);
                 if (ownRangeId == null) {
-                    ps.setNull(5, java.sql.Types.BIGINT);
+                    ps.setNull(6, java.sql.Types.BIGINT);
                 } else {
-                    ps.setLong(5, ownRangeId);
+                    ps.setLong(6, ownRangeId);
                 }
                 try (ResultSet rs = ps.executeQuery()) {
                     Optional<ShardLease> lease =

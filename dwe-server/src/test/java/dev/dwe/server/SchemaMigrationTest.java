@@ -89,7 +89,8 @@ class SchemaMigrationTest {
                     col("owner_id", TEXT, true),
                     col("lease_expires_at", TSTZ, false, "now()"),
                     col("transfer_ack_level", BIGINT, false, "0"),
-                    col("timer_ack_level", TSTZ, false, "now()")),
+                    col("timer_ack_level", TSTZ, false, "now()"),
+                    col("owner_address", TEXT, true)), // V3, added after the table existed
             "workflow_executions", List.of(
                     col("shard_id", INT, false),
                     col("workflow_id", TEXT, false),

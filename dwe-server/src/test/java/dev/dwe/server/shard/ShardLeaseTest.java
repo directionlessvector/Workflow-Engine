@@ -1,6 +1,7 @@
 package dev.dwe.server.shard;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,6 +35,20 @@ class ShardLeaseTest extends DbTest {
     void aFreshShardIsAcquiredAtRangeOne() {
         ShardLease lease = leases.acquire(0, "owner-a", null).orElseThrow();
         assertEquals(new ShardLease(0, 1, "owner-a"), lease);
+    }
+
+    @Test
+    void acquireRecordsTheOwnersAddressAndTheNextOwnerReplacesIt() {
+        leases.acquire(0, "owner-a", null, "http://a:8080", Duration.ofSeconds(2)).orElseThrow();
+        assertEquals("http://a:8080", jdbc.queryForObject("SELECT owner_address FROM shards WHERE shard_id = 0", String.class));
+
+        expireLease();
+        leases.acquire(0, "owner-b", null, "http://b:8080", Duration.ofSeconds(2)).orElseThrow();
+        assertEquals("http://b:8080", jdbc.queryForObject("SELECT owner_address FROM shards WHERE shard_id = 0", String.class));
+
+        expireLease();
+        leases.acquire(0, "owner-c", null).orElseThrow(); // an owner that has no address does not inherit the last one
+        assertNull(jdbc.queryForObject("SELECT owner_address FROM shards WHERE shard_id = 0", String.class));
     }
 
     @Test

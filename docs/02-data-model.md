@@ -16,9 +16,13 @@ CREATE TABLE shards (
     owner_id            TEXT,
     lease_expires_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     transfer_ack_level  BIGINT      NOT NULL DEFAULT 0,
-    timer_ack_level     TIMESTAMPTZ NOT NULL DEFAULT now()
+    timer_ack_level     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    owner_address       TEXT                       -- V3 (ADR-024): where the owner serves requests
 );
 ```
+
+`owner_address` is written by acquire in the same statement that takes the lease, and is a routing hint
+only: a stale value sends a request to a server that refuses it; the fence is what keeps writes safe.
 
 `range_id` is the fencing token. It increments on every lease **acquisition** and never
 decreases; **renewal does not touch it**. The ack levels let a new owner resume scanning
