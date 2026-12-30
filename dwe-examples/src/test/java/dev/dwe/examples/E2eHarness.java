@@ -54,17 +54,28 @@ final class E2eHarness implements AutoCloseable {
 
     /** {@code servers} server processes over one database; workers and {@link #client()} start from server 0. */
     E2eHarness(Duration serverPollTimeout, List<String> extraServerArgs, int servers) throws Exception {
+        this(serverPollTimeout, extraServerArgs, java.util.Collections.nCopies(servers, List.<String>of()), servers);
+    }
+
+    /**
+     * One server per entry of {@code perServerArgs} (arguments for that server only, after {@code extraServerArgs}).
+     * Only the first {@code startNow} are launched; {@link #startServer} launches the others when the test wants them.
+     * Each server's database connections carry {@code ApplicationName=dwe-<index>}, so a test can find its backends.
+     */
+    E2eHarness(Duration serverPollTimeout, List<String> extraServerArgs, List<List<String>> perServerArgs, int startNow) throws Exception {
         this.serverPollTimeout = serverPollTimeout;
+        int servers = perServerArgs.size();
         postgres.start();
         downstream = new CountingDownstream();
         logDir = Files.createDirectories(Path.of("build", "e2e-logs"));
         for (int i = 0; i < servers; i++) {
             int port = freePort();
             URI uri = URI.create("http://127.0.0.1:" + port);
+            String url = postgres.getJdbcUrl() + (postgres.getJdbcUrl().contains("?") ? "&" : "?") + "ApplicationName=dwe-" + i;
             List<String> command = new ArrayList<>(List.of(java(), "-Xmx256m", "-jar", serverJar(),
                     "--server.port=" + port,
                     "--dwe.server.address=" + uri,
-                    "--spring.datasource.url=" + postgres.getJdbcUrl(),
+                    "--spring.datasource.url=" + url,
                     "--spring.datasource.username=" + postgres.getUsername(),
                     "--spring.datasource.password=" + postgres.getPassword(),
                     "--dwe.matching.poll-timeout=" + serverPollTimeout.toMillis() + "ms",
@@ -72,31 +83,90 @@ final class E2eHarness implements AutoCloseable {
                     "--dwe.shard.count=" + System.getProperty("dwe.test.shard-count", "4"),
                     "--dwe.cluster.size=" + servers));
             command.addAll(extraServerArgs);
+            command.addAll(perServerArgs.get(i));
             serverUris.add(uri);
-            serverCommands.add(List.copyOf(command));
+            serverCommands.add(overridden(command));
             serverProcesses.add(null);
         }
-        for (int i = 0; i < servers; i++) {
+        for (int i = 0; i < startNow; i++) {
             launchServer(i);
         }
-        for (int i = 0; i < servers; i++) {
+        for (int i = 0; i < startNow; i++) {
             awaitHealthy(i);
         }
         client = new DweClient(serverUris.get(0), Duration.ofSeconds(30));
     }
 
+    /**
+     * Spring joins a repeated {@code --key=value} into a comma list instead of letting the last one win, so a flag given
+     * twice (a default here, an override from the test) is reduced to its last value before the server sees it.
+     */
+    private static List<String> overridden(List<String> command) {
+        java.util.LinkedHashMap<String, String> flags = new java.util.LinkedHashMap<>();
+        List<String> out = new ArrayList<>();
+        for (String arg : command) {
+            if (arg.startsWith("--") && arg.contains("=")) {
+                String key = arg.substring(0, arg.indexOf('='));
+                flags.remove(key); // moves a re-set flag to the end, which is harmless
+                flags.put(key, arg);
+            } else {
+                out.add(arg);
+            }
+        }
+        out.addAll(flags.values());
+        return List.copyOf(out);
+    }
+
+    /** Launches a server that was held back, and waits for it to be healthy. */
+    void startServer(int index) throws Exception {
+        launchServer(index);
+        awaitHealthy(index);
+    }
+
+    private final java.util.Map<Integer, Integer> lastLaunch = new java.util.HashMap<>();
+
     private void launchServer(int index) throws IOException {
-        serverProcesses.set(index, launch("server-" + serverUris.get(index).getPort() + "-" + (++serverStarts), serverCommands.get(index)));
+        lastLaunch.put(index, ++serverStarts);
+        serverProcesses.set(index, launch("server-" + serverUris.get(index).getPort() + "-" + serverStarts, serverCommands.get(index)));
     }
 
     int servers() {
         return serverUris.size();
     }
 
-    /** SIGKILL: no shutdown hook runs, the lease is not released, in-memory state is gone. */
+    /** SIGKILL of server 0: no shutdown hook runs, the lease is not released, in-memory state is gone. */
     void killServer() throws InterruptedException {
-        serverProcesses.get(0).destroyForcibly();
-        serverProcesses.get(0).waitFor();
+        killServer(0);
+    }
+
+    void killServer(int index) throws InterruptedException {
+        serverProcesses.get(index).destroyForcibly();
+        serverProcesses.get(index).waitFor();
+    }
+
+    /** SIGSTOP: the process is frozen exactly where it is, sockets and database connections open. */
+    void freezeServer(int index) throws Exception {
+        signal("STOP", serverProcesses.get(index).pid());
+    }
+
+    void thawServer(int index) throws Exception {
+        signal("CONT", serverProcesses.get(index).pid());
+    }
+
+    private static void signal(String name, long pid) throws Exception {
+        Process kill = new ProcessBuilder("kill", "-" + name, Long.toString(pid)).inheritIO().start();
+        if (kill.waitFor() != 0) {
+            throw new IllegalStateException("kill -" + name + " " + pid + " failed");
+        }
+    }
+
+    URI serverUri(int index) {
+        return serverUris.get(index);
+    }
+
+    /** The log of the server's most recent launch. */
+    String serverLog(int index) throws IOException {
+        return Files.readString(logDir.resolve("server-" + serverUris.get(index).getPort() + "-" + lastLaunch.get(index) + ".log"));
     }
 
     /** A client whose seed server is {@code index}. */
@@ -106,8 +176,12 @@ final class E2eHarness implements AutoCloseable {
 
     /** A new server process on the same port and database. It may wait for the dead one's lease to lapse. */
     void restartServer() throws Exception {
-        launchServer(0);
-        awaitHealthy(0);
+        restartServer(0);
+    }
+
+    void restartServer(int index) throws Exception {
+        launchServer(index);
+        awaitHealthy(index);
     }
 
     /** How long a killed process's abandoned long poll can still be registered with the server. */
@@ -125,10 +199,16 @@ final class E2eHarness implements AutoCloseable {
 
     /** Starts a worker process. {@code maxWorkflowTasks} 0 means unlimited. */
     Process startWorker(String workerId, int maxWorkflowTasks, String... extraFlags) throws IOException {
+        return startWorkerWithSeeds(workerId, maxWorkflowTasks, List.of(0), extraFlags);
+    }
+
+    /** A worker whose seed list is the given servers, in that order (a dead first seed is the interesting case). */
+    Process startWorkerWithSeeds(String workerId, int maxWorkflowTasks, List<Integer> seedIndexes, String... extraFlags) throws IOException {
+        String seeds = seedIndexes.stream().map(i -> serverUris.get(i).toString()).collect(java.util.stream.Collectors.joining(","));
         List<String> command = new ArrayList<>(List.of(java(), "-Xmx128m",
                 "-cp", System.getProperty("dwe.worker.classpath"),
                 "dev.dwe.examples.WorkerMain",
-                "--server=" + serverUris.get(0),
+                "--server=" + seeds,
                 "--downstream=" + downstream.uri(),
                 "--task-queue=orders",
                 "--worker-id=" + workerId,
