@@ -257,6 +257,13 @@ public final class Driver {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
+        } catch (dev.dwe.server.history.FencedException e) {
+            if (!options.faults().contains(Faults.STALE_CONTEXT)) {
+                throw e;
+            }
+            // a request reached a server that lost the shard without knowing: the fence refused the write, nothing was committed,
+            // and the worker retries (the server relinquishes the shard as it does on any fenced write)
+            log("FENCED_REQUEST", attempting + " refused by the fence: " + e.getMessage());
         } catch (RuntimeException e) {
             if (!InjectedFault.in(e)) {
                 throw e;

@@ -393,6 +393,22 @@ class FaultInjectionTest {
     }
 
     @Test
+    void afterTwoTakeoversTheLiveOwnerIsTheOneWithTheHighestRangeNotTheFirstThatStillListsTheShard() {
+        SimCluster c = Clusters.get(2, 3);
+        c.reset(1);
+        c.ownerOf("stale").workflows().start(new StartWorkflowRequest("stale", SimWorkflow.TYPE, SimWorkflow.TASK_QUEUE, null, null, null));
+        // a takeover nobody has written through yet: the old owner has not been fenced, so both servers list the shard
+        var first = c.ownerOf("stale");
+        var second = first == c.server(0) ? c.server(1) : c.server(0);
+        int shard = first.shards().shardIdOf("stale");
+        c.expireLease(shard);
+        second.shards().acquirePass();
+        assertThat(c.server(0).shards().owns(shard) && c.server(1).shards().owns(shard)).as("a stale owner still lists the shard").isTrue();
+        long highest = Math.max(c.server(0).shards().shardFor("stale").rangeId(), c.server(1).shards().shardFor("stale").rangeId());
+        assertThat(c.ownerOf("stale").shards().shardFor("stale").rangeId()).isEqualTo(highest);
+    }
+
+    @Test
     void whenNoServerMayTakeTheShardTheInjectionLeavesTheClusterAsItWas() {
         // 3 shards on 2 servers: one server holds two, and inside the fair-share window it may not take a third; the other holds one
         SimCluster c = Clusters.get(2, 3);

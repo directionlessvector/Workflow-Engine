@@ -34,7 +34,7 @@ public final class StaleContext {
             cluster.expireLease(shard);
             for (int i = 0; i < cluster.serverCount() && owner == null; i++) {
                 SimCluster.Server candidate = cluster.server(i);
-                if (candidate != old) {
+                if (candidate != old && !candidate.shards().owns(shard)) { // a candidate that still lists the shard is itself a stale owner
                     candidate.shards().acquirePass();
                     owner = candidate.shards().owns(shard) ? candidate : null;
                 }

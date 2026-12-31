@@ -288,7 +288,8 @@ public final class SimCluster implements AutoCloseable {
     public Server ownerOf(String workflowId) {
         return servers.stream()
                 .filter(s -> s.shards().owns(s.shards().shardIdOf(workflowId)))
-                .findFirst()
+                // a server that lost the shard without writing since (a stale owner, fault 6) still lists it: the live owner holds the highest range id
+                .max(java.util.Comparator.comparingLong(s -> s.shards().shardFor(workflowId).rangeId()))
                 .orElseThrow(() -> new IllegalStateException("no server owns the shard of " + workflowId));
     }
 
