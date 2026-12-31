@@ -145,7 +145,13 @@ public final class Driver {
 
     public static Verdict run(SimCluster cluster, Options options) {
         cluster.reset(options.seed());
-        return new Driver(cluster, options).loop();
+        Driver driver = new Driver(cluster, options);
+        try {
+            return driver.loop();
+        } catch (RuntimeException | Error e) { // an escaping exception names the seed and the steps that led to it
+            e.addSuppressed(new IllegalStateException("seed " + options.seed() + ", last steps: " + String.join(" | ", driver.tail)));
+            throw e;
+        }
     }
 
     // ----------------------------------------------------------------------------------- the loop
@@ -331,6 +337,12 @@ public final class Driver {
             case Faults.COMMIT_EXC -> {
                 cluster.faults().armCommitException();
                 log("FAULT_ARMED", Faults.COMMIT_EXC + " the next store write will commit and then throw");
+            }
+            case Faults.STALE_CONTEXT -> {
+                var outcome = StaleContext.inject(cluster, workflowIds.get(rnd.nextInt(workflowIds.size())));
+                if (!outcome.applicable()) {
+                    log("FAULT_NA", Faults.STALE_CONTEXT + " no other server could take the shard");
+                }
             }
             case Faults.OWNER_DROP -> {
                 if (rnd.nextBoolean()) { // between two requests: the process dies now

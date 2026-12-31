@@ -373,4 +373,69 @@ class FaultInjectionTest {
         assertThat(b.traceHash()).isEqualTo(a.traceHash());
         assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
     }
+
+    // ------------------------------------------------------------------ 6. stale context after takeover
+
+    @Test
+    void aStaleContextAfterTakeoverIsFencedAndRecorded() {
+        for (int[] shape : new int[][] {{2, 3}, {1, 1}, {3, 4}}) {
+            SimCluster c = Clusters.get(shape[0], shape[1]);
+            c.reset(1);
+            c.ownerOf("stale").workflows().start(new StartWorkflowRequest("stale", SimWorkflow.TYPE, SimWorkflow.TASK_QUEUE, null, null, null));
+            var outcome = StaleContext.inject(c, "stale");
+            String where = shape[0] + "x" + shape[1];
+            assertThat(outcome.applicable()).as(where + ": the fault fired").isTrue();
+            assertThat(c.faults().drain()).as(where + ": the trace records it").anyMatch(f -> f.kind().equals(Faults.STALE_CONTEXT));
+            assertThat(outcome.newRange()).as(where + ": a takeover raised the range id").isGreaterThan(outcome.oldRange());
+            assertThat(outcome.fenced()).as(where + ": the stale write is refused").isTrue();
+            assertThat(dev.dwe.sim.check.Invariants.fencingSound(c.writeLog().writes())).as(where + ": I5").isEmpty();
+        }
+    }
+
+    @Test
+    void whenNoServerMayTakeTheShardTheInjectionLeavesTheClusterAsItWas() {
+        // 3 shards on 2 servers: one server holds two, and inside the fair-share window it may not take a third; the other holds one
+        SimCluster c = Clusters.get(2, 3);
+        c.reset(1);
+        String id = null;
+        for (int i = 0; i < 200 && id == null; i++) {
+            String candidate = "probe-" + i;
+            var owner = c.ownerOf(candidate);
+            var other = owner == c.server(0) ? c.server(1) : c.server(0);
+            if (other.shards().ownedShardIds().size() >= 2 && owner.shards().ownedShardIds().size() == 1) {
+                id = candidate;
+            }
+        }
+        assertThat(id).as("a workflow id on the lone shard").isNotNull();
+        var owner = c.ownerOf(id);
+        int shard = owner.shards().shardIdOf(id);
+        var outcome = StaleContext.inject(c, id);
+        assertThat(outcome.applicable()).as("nobody could take the shard: not injected").isFalse();
+        for (int s = 0; s < c.serverCount(); s++) {
+            c.server(s).shards().acquirePass(); // nothing may be stealable afterwards
+        }
+        assertThat(owner.shards().owns(shard)).as("the owner still holds the shard: no lease was left expired").isTrue();
+        assertThat(java.util.stream.IntStream.range(0, 2).filter(i -> c.server(i).shards().owns(shard)).count()).isEqualTo(1);
+    }
+
+    @Test
+    void theSeedInjectsStaleContextsAndEveryInvariantHolds() {
+        int injected = 0;
+        for (long seed = 1; seed <= 6; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.STALE_CONTEXT);
+            assertThat(v.violations()).as("seed %d", seed).isEmpty();
+            assertThat(v.quiescent()).as("seed %d", seed).isTrue();
+            injected += (int) v.trace().stream().filter(l -> l.contains("FAULT_STALE_CONTEXT") && l.contains("fenced")).count();
+        }
+        assertThat(injected).as("stale writes that the engine fenced").isGreaterThan(0);
+    }
+
+    @Test
+    void theSameSeedInjectsTheSameStaleContextsWithTheSameFingerprint() {
+        var a = run(7, 60, 2, 3, Faults.STALE_CONTEXT);
+        var b = run(7, 60, 2, 3, Faults.STALE_CONTEXT);
+        assertThat(a.trace()).anyMatch(l -> l.contains("FAULT_STALE_CONTEXT"));
+        assertThat(b.traceHash()).isEqualTo(a.traceHash());
+        assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
+    }
 }
