@@ -258,8 +258,8 @@ public final class Driver {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         } catch (dev.dwe.server.history.FencedException e) {
-            if (!options.faults().contains(Faults.STALE_CONTEXT)) {
-                throw e;
+            if (!options.faults().contains(Faults.STALE_CONTEXT) || !staleOwnersExist) {
+                throw e; // no takeover has been injected yet, so no server can be stale: this is a real fence on a live owner
             }
             // a request reached a server that lost the shard without knowing: the fence refused the write, nothing was committed,
             // and the worker retries (the server relinquishes the shard as it does on any fenced write)
@@ -333,6 +333,9 @@ public final class Driver {
     }
 
     /** Picks, from the seed, one of the enabled faults and injects it now (or says it was not applicable). */
+    /** A takeover was injected: from here a server may still list a shard it lost, and a fence on it is the engine working. */
+    private boolean staleOwnersExist;
+
     private void faultStep() {
         List<String> kinds = Faults.ALL.stream().filter(options.faults()::contains).toList();
         if (kinds.isEmpty()) {
@@ -346,6 +349,7 @@ public final class Driver {
                 log("FAULT_ARMED", Faults.COMMIT_EXC + " the next store write will commit and then throw");
             }
             case Faults.STALE_CONTEXT -> {
+                staleOwnersExist = true;
                 var outcome = StaleContext.inject(cluster, workflowIds.get(rnd.nextInt(workflowIds.size())));
                 if (!outcome.applicable()) {
                     log("FAULT_NA", Faults.STALE_CONTEXT + " no other server could take the shard");

@@ -92,6 +92,7 @@ public final class Faults {
 
     public synchronized void disarm() {
         commitArmed = false;
+        dropArmed = false;
     }
 
     /** Called by the DataSource right after a store write's commit succeeded. */

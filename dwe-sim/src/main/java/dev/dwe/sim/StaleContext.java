@@ -51,7 +51,14 @@ public final class StaleContext {
         }
         ShardContext fresh = owner.shards().shardFor(workflowId);
         StateChange nothing = new StateChange(workflowId, new UUID(0, 0), null, List.of(), List.of(), StateExtras.none());
-        owner.history().change(fresh, nothing); // the new owner's first write: a higher range id is now on record
+        try {
+            owner.history().change(fresh, nothing); // the new owner's first write: a higher range id is now on record
+        } catch (RuntimeException committedThenThrew) {
+            if (!InjectedFault.in(committedThenThrew)) {
+                throw committedThenThrew;
+            }
+            // another armed fault fired on this write after its commit: the write is on record, the injection carries on
+        }
         boolean fenced;
         try {
             old.history().change(stale, nothing);
