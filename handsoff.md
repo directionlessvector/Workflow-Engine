@@ -16,7 +16,9 @@ S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now check
 ## S2b finish, part 1 (2026-12-31)
 - O1 under faults is exact, not a bound: the fault layer records each lost activity attempt (`Faults.recordLostAttempt`, `check/LostAttempts`; for COMMIT_EXC from the activity-starting commit's own `StateChange`), `Expected.underLosses` replays the plan skipping them; workflow-task faults change nothing.
 - Failure where the plan completes is allowed only if an activity exhausted its attempts, and then its failure must come from that activity and later ones never ran. `activity-row-skipped` still caught at seed 1 with COMMIT_EXC,DUP_TASK on. Driver counts injections by kind (`Verdict.injected`, `Main`).
-- Next: faults 3-6 one commit each, then the I5 plant, the 30-seed all-faults run, review, matrix, suite.
+- Faults 3-6 built, one commit each (e227190 worker kill at five crash points; 9de2db4 partitioned worker; f01442a owner dropped between operations; 138377f stale context). Every kind is counted in `Verdict.injected`; a kind that never fires fails `Main`.
+- Fault 6 finding (harness, not engine): an injection that found no taker left the old owner's lease expired, so a later takeover fenced it mid-poll and the FencedException escaped the driver. The injection now renews the lease it expired. Seeds 1-10 x 100 on 1x1/2x3/3x4: 0 failed.
+- I5 plant `fence-compare-removed` (HistoryStore.fence compare gone) is caught by seed 1, rule I5, with `--faults STALE_CONTEXT`. Next: the 30-seed all-faults run, review, matrix, suite.
 
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.
