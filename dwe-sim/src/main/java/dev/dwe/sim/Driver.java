@@ -166,7 +166,17 @@ public final class Driver {
                 break;
             }
             long t0 = System.nanoTime();
-            step();
+            try {
+                step();
+            } catch (IllegalStateException e) {
+                if (e.getMessage() == null || !e.getMessage().startsWith("no server owns the shard")) {
+                    throw e;
+                }
+                // a takeover left a shard with no owner (only a broken fence or lease gets here): a finding, not a crash of the harness
+                violations.add(new Violation("SIM", null, null, e.getMessage()));
+                log("SHARD_UNOWNED", e.getMessage());
+                break;
+            }
             opNanos.merge(lastOp, System.nanoTime() - t0, Long::sum);
             steps++;
             flushFaults();
