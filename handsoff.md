@@ -20,6 +20,11 @@ S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now check
 - Fault 6 finding (harness, not engine): an injection that found no taker left the old owner's lease expired, so a later takeover fenced it mid-poll and the FencedException escaped the driver. The injection now renews the lease it expired. Seeds 1-10 x 100 on 1x1/2x3/3x4: 0 failed.
 - I5 plant `fence-compare-removed` (HistoryStore.fence compare gone) is caught by seed 1, rule I5, with `--faults STALE_CONTEXT`. Next: the 30-seed all-faults run, review, matrix, suite.
 
+## STOP S2b (2026-12-31)
+- S2b done: O1 exact, faults 3-6, I5 plant, 30 seeds x 100 x 3 shapes all faults clean, suite 584/0. dwe-server untouched. Numbers in docs/07-progress.md.
+- Known: `timer-rescan-disabled` is masked when OWNER_DROP or STALE_CONTEXT is on (takeover reloads timers); `attempt-check-removed` masked as before.
+- Next: S2c (clock skew, ADR-030, clamp). Not started.
+
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.
 - `dwe-server` seams: `Ticker`, `IdSource`, `dwe.shard.background`; scan comparison `<=`.
