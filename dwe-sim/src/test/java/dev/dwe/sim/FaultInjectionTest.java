@@ -117,6 +117,49 @@ class FaultInjectionTest {
         assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
     }
 
+    // ------------------------------------------------------------------ 4. partitioned worker
+
+    @Test
+    void aPartitionedWorkerIsRetriedWithoutDuplicateEffects() {
+        java.util.Map<String, Integer> seen = new java.util.TreeMap<>();
+        for (long seed = 1; seed <= 8; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.PARTITION);
+            assertThat(v.violations()).as("seed %d (includes I2: no effect under two keys, no effect for an unscheduled activity)", seed).isEmpty();
+            assertThat(v.quiescent()).as("seed %d", seed).isTrue();
+            v.trace().stream().filter(l -> l.contains("FAULT_PARTITION")).forEach(l -> {
+                for (String what : List.of("dropped before the server", "reply lost")) {
+                    if (l.contains(what)) {
+                        seen.merge(what + (l.contains("POLL_ACT") ? " POLL_ACT" : l.contains("ANSWER_ACT") ? " ANSWER_ACT"
+                                : l.contains("POLL_WT") ? " POLL_WT" : " ANSWER_WT"), 1, Integer::sum);
+                    }
+                }
+            });
+        }
+        assertThat(seen.keySet()).as("both ways to lose a call, on every worker call: " + seen).contains(
+                "dropped before the server POLL_ACT", "dropped before the server ANSWER_ACT", "dropped before the server POLL_WT", "dropped before the server ANSWER_WT",
+                "reply lost POLL_ACT", "reply lost ANSWER_ACT", "reply lost POLL_WT", "reply lost ANSWER_WT");
+    }
+
+    @Test
+    void anAnswerWhoseReplyWasLostIsRetriedAndTheRetryIsRefusedAsStale() {
+        int refusedRetries = 0;
+        for (long seed = 1; seed <= 8; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.PARTITION);
+            refusedRetries += v.trace().stream().filter(l -> l.contains("ANSWER_RETRY") && l.contains("rejected")).count();
+            assertThat(v.violations()).as("seed %d: a retried answer must never be ACCEPTED (STALE)", seed).isEmpty();
+        }
+        assertThat(refusedRetries).as("retries of an applied answer that the engine refused").isGreaterThan(0);
+    }
+
+    @Test
+    void theSameSeedPartitionsTheSameCallsWithTheSameFingerprint() {
+        var a = run(5, 60, 2, 3, Faults.PARTITION);
+        var b = run(5, 60, 2, 3, Faults.PARTITION);
+        assertThat(a.trace()).anyMatch(l -> l.contains("FAULT_PARTITION"));
+        assertThat(b.traceHash()).isEqualTo(a.traceHash());
+        assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
+    }
+
     // ------------------------------------------------------------------ 2. commit, then an exception
 
     private static final dev.dwe.sdk.internal.WorkflowDefinition DEFINITION =

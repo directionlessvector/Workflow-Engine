@@ -91,7 +91,10 @@ public final class Driver {
     private record ActHandle(TaskToken token, int index, Plan.Behavior behavior, java.time.Instant deadline, boolean waitForNext) {}
 
     /** The second copy of an answer the engine already accepted: sent some steps later, and it must be refused. */
-    private record RepeatAnswer(TaskToken token, int index, int readyAtStep) {}
+    private record RepeatAnswer(TaskToken token, int index, int readyAtStep, String op) {}
+
+    /** A workflow-task answer the engine applied but whose reply a partition lost: the worker sends it again, and it must be refused. */
+    private record RepeatWt(TaskToken token, List<Command> commands, int readyAtStep) {}
 
     private static final Duration WORKFLOW_TASK_TIMEOUT = Duration.ofSeconds(10); // dwe.workflow-task.timeout default
     private static final int SLOW_WORKER_PERCENT = 12;
@@ -115,6 +118,8 @@ public final class Driver {
     private final List<WtHandle> workflowTasks = new ArrayList<>();
     private final List<ActHandle> activityTasks = new ArrayList<>();
     private final List<RepeatAnswer> repeatAnswers = new ArrayList<>();
+    private final List<RepeatWt> repeatWts = new ArrayList<>();
+    private int partitionLeft; // worker calls still cut off (fault 4)
     private final dev.dwe.sim.check.CountingDownstream downstream = new dev.dwe.sim.check.CountingDownstream();
     private final Map<String, Integer> ops = new TreeMap<>();
     private final Map<String, Integer> rejected = new TreeMap<>();
@@ -205,7 +210,7 @@ public final class Driver {
 
     private void step() {
         int startW = started < options.workflows() ? 12 : 0;
-        int answerWt = workflowTasks.isEmpty() ? 0 : 14;
+        int answerWt = workflowTasks.isEmpty() && repeatWts.isEmpty() ? 0 : 14;
         int answerAct = activityTasks.isEmpty() && repeatAnswers.isEmpty() ? 0 : 12;
         int dup = started == 0 || duplicates >= Math.max(2, options.workflows() / 10) ? 0 : 2; // restarts spawn runs: bounded
         int fault = options.faults().isEmpty() || started == 0 ? 0 : 6;
@@ -264,6 +269,20 @@ public final class Driver {
 
     private String killArmed; // a crash point, or null
 
+    /** How a partition cuts one worker call: the request never arrives, or it is processed and the reply never comes back. */
+    private enum Cut { DROP, LOST_REPLY }
+
+    /** If the worker is cut off, consumes one call and says how it is cut (and records it); otherwise null. */
+    private Cut partitioned(String op, String what) {
+        if (partitionLeft == 0) {
+            return null;
+        }
+        partitionLeft--;
+        Cut cut = rnd.nextBoolean() ? Cut.DROP : Cut.LOST_REPLY;
+        cluster.faults().record(Faults.PARTITION, op + " " + what + (cut == Cut.DROP ? " dropped before the server" : " reply lost") + "; " + partitionLeft + " more call(s) cut");
+        return cut;
+    }
+
     /**
      * The worker process dies at {@code point}: everything it holds is gone (workflow tasks polled and not answered, activity
      * attempts polled and not answered, repeat answers not yet sent). Each dropped activity attempt the engine still has in
@@ -286,6 +305,7 @@ public final class Driver {
         workflowTasks.clear();
         activityTasks.clear();
         repeatAnswers.clear();
+        repeatWts.clear();
         killArmed = null;
         cluster.faults().record(Faults.WORKER_KILL, point + " at " + where + "; dropped " + dropped + "; attempts lost=" + lost);
     }
@@ -302,6 +322,14 @@ public final class Driver {
             case Faults.COMMIT_EXC -> {
                 cluster.faults().armCommitException();
                 log("FAULT_ARMED", Faults.COMMIT_EXC + " the next store write will commit and then throw");
+            }
+            case Faults.PARTITION -> {
+                if (partitionLeft > 0) {
+                    log("FAULT_NA", Faults.PARTITION + " the worker is already cut off");
+                } else {
+                    partitionLeft = 1 + rnd.nextInt(4);
+                    log("FAULT_ARMED", Faults.PARTITION + " the next " + partitionLeft + " worker call(s) are cut off");
+                }
             }
             case Faults.WORKER_KILL -> {
                 String point = CRASH_POINTS.get(rnd.nextInt(CRASH_POINTS.size()));
@@ -386,6 +414,11 @@ public final class Driver {
 
     private void pollWorkflowTask() throws InterruptedException {
         var server = cluster.server(rnd.nextInt(cluster.serverCount()));
+        Cut cut = partitioned("POLL_WT", "");
+        if (cut == Cut.DROP) {
+            log("POLL_WT", "dropped");
+            return;
+        }
         Optional<PollWorkflowTaskResponse> polled = server.workflows().pollWorkflowTask(POLL);
         if (polled.isEmpty()) {
             log("POLL_WT", "empty");
@@ -393,6 +426,10 @@ public final class Driver {
         }
         PollWorkflowTaskResponse task = polled.get();
         TaskToken token = task.taskToken();
+        if (cut == Cut.LOST_REPLY) { // the task is started at the server; the worker never hears; the task timeout recovers it
+            log("POLL_WT", "-> " + describe(token) + " started, reply lost");
+            return;
+        }
         redeliverIfArmed(server, token, TransferTask.WORKFLOW);
         if ("WT_AFTER_POLL".equals(killArmed)) {
             killWorker("WT_AFTER_POLL", describe(token), null);
@@ -411,6 +448,17 @@ public final class Driver {
     }
 
     private void answerWorkflowTask() {
+        List<RepeatWt> due = repeatWts.stream().filter(r -> steps >= r.readyAtStep()).toList();
+        if (!due.isEmpty() && (workflowTasks.isEmpty() || rnd.nextBoolean())) {
+            RepeatWt r = due.get(0);
+            repeatWts.remove(r);
+            sendWtMustBeRefused(r);
+            return;
+        }
+        if (workflowTasks.isEmpty()) {
+            log("ANSWER_WT", "none due");
+            return;
+        }
         java.time.Instant now = cluster.server(0).clock().instant();
         List<WtHandle> eligible = workflowTasks.stream().filter(t -> !t.slow() || now.isAfter(t.deadline())).toList();
         if (eligible.isEmpty()) {
@@ -418,10 +466,20 @@ public final class Driver {
             return;
         }
         WtHandle h = eligible.get(rnd.nextInt(eligible.size()));
+        Cut cut = partitioned("ANSWER_WT", describe(h.token()));
+        if (cut == Cut.DROP) { // the worker keeps the task and sends the answer again later
+            log("ANSWER_WT", describe(h.token()) + " dropped, kept for a retry");
+            return;
+        }
         workflowTasks.remove(h);
         try {
             cluster.ownerOf(h.token().workflowId()).workflows()
                     .completeWorkflowTask(new RespondWorkflowTaskCompletedRequest(h.token(), h.commands()));
+            if (cut == Cut.LOST_REPLY) { // applied; the worker thinks it failed and will send it again
+                repeatWts.add(new RepeatWt(h.token(), h.commands(), steps + 1 + rnd.nextInt(30)));
+                log("ANSWER_WT", describe(h.token()) + " applied, reply lost");
+                return;
+            }
             log("ANSWER_WT", describe(h.token()) + " accepted");
             if ("WT_AFTER_ANSWER".equals(killArmed)) {
                 killWorker("WT_AFTER_ANSWER", describe(h.token()), null);
@@ -433,6 +491,11 @@ public final class Driver {
 
     private void pollActivityTask() throws InterruptedException {
         var server = cluster.server(rnd.nextInt(cluster.serverCount()));
+        Cut cut = partitioned("POLL_ACT", "");
+        if (cut == Cut.DROP) {
+            log("POLL_ACT", "dropped");
+            return;
+        }
         Optional<PollActivityTaskResponse> polled = server.workflows().pollActivityTask(POLL);
         if (polled.isEmpty()) {
             log("POLL_ACT", "empty");
@@ -441,6 +504,11 @@ public final class Driver {
         PollActivityTaskResponse task = polled.get();
         TaskToken token = task.taskToken();
         redeliverIfArmed(server, token, TransferTask.ACTIVITY);
+        if (cut == Cut.LOST_REPLY) { // the attempt is started at the server; the worker never hears, so it never runs: lost
+            cluster.faults().recordLostAttempt(token.runId(), token.scheduledEventId(), token.attempt());
+            log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " started, reply lost (attempt lost)");
+            return;
+        }
         Plan plan = plans.get(token.runId());
         int index = task.input().asInt();
         Plan.Behavior behavior = plan == null ? Plan.Behavior.OK : plan.behavior(index, task.attempt());
@@ -487,7 +555,7 @@ public final class Driver {
         Object picked = eligible.get(rnd.nextInt(eligible.size()));
         if (picked instanceof RepeatAnswer r) {
             repeatAnswers.remove(r);
-            sendMustBeRefused(r.token(), r.index(), true, "ANSWER_DUP", "a repeated answer");
+            sendMustBeRefused(r.token(), r.index(), true, r.op(), "a repeated answer");
             return;
         }
         ActHandle h = (ActHandle) picked;
@@ -497,6 +565,12 @@ public final class Driver {
             sendMustBeRefused(h.token(), h.index(), rnd.nextBoolean(), next ? "ANSWER_LATE_VS_NEXT" : "ANSWER_LATE", "a late answer");
             return;
         }
+        Cut cut = partitioned("ANSWER_ACT", describe(h.token()));
+        if (cut == Cut.DROP) { // the worker keeps the result and sends it again later, still inside the deadline (the clock waits for it)
+            activityTasks.add(h);
+            log("ANSWER_ACT", describe(h.token()) + " dropped, kept for a retry");
+            return;
+        }
         var workflows = cluster.ownerOf(h.token().workflowId()).workflows();
         try {
             if (h.behavior() == Plan.Behavior.FAIL) {
@@ -504,15 +578,32 @@ public final class Driver {
             } else {
                 workflows.completeActivityTask(new RespondActivityTaskCompletedRequest(h.token(), TextNode.valueOf("r" + h.index())));
             }
-            log("ANSWER_ACT", describe(h.token()) + " " + h.behavior() + " accepted");
+            if (cut == Cut.LOST_REPLY) { // applied; the worker thinks it failed and will send it again
+                repeatAnswers.add(new RepeatAnswer(h.token(), h.index(), steps + 1 + rnd.nextInt(30), "ANSWER_RETRY"));
+                log("ANSWER_ACT", describe(h.token()) + " " + h.behavior() + " applied, reply lost");
+            } else {
+                log("ANSWER_ACT", describe(h.token()) + " " + h.behavior() + " accepted");
+            }
             if (h.behavior() == Plan.Behavior.DUPLICATE) {
-                repeatAnswers.add(new RepeatAnswer(h.token(), h.index(), steps + 1 + rnd.nextInt(40)));
+                repeatAnswers.add(new RepeatAnswer(h.token(), h.index(), steps + 1 + rnd.nextInt(40), "ANSWER_DUP"));
             }
             if ("ACT_AFTER_REPORT".equals(killArmed)) {
                 killWorker("ACT_AFTER_REPORT", describe(h.token()), null);
             }
         } catch (RuntimeException e) {
             refused("activity", h.token(), e, "ANSWER_ACT");
+        }
+    }
+
+    /** The retry of a workflow-task answer the engine already applied: it must be refused. Accepted is a violation (STALE). */
+    private void sendWtMustBeRefused(RepeatWt r) {
+        try {
+            cluster.ownerOf(r.token().workflowId()).workflows().completeWorkflowTask(new RespondWorkflowTaskCompletedRequest(r.token(), r.commands()));
+            violations.add(new Violation("STALE", r.token().workflowId(), r.token().runId(),
+                    "a retried workflow-task answer for " + describe(r.token()) + " was ACCEPTED by the engine"));
+            log("ANSWER_RETRY", describe(r.token()) + " ACCEPTED");
+        } catch (RuntimeException e) {
+            refused("workflow-task", r.token(), e, "ANSWER_RETRY");
         }
     }
 
@@ -566,7 +657,11 @@ public final class Driver {
         }
         for (RepeatAnswer r : List.copyOf(repeatAnswers)) {
             repeatAnswers.remove(r);
-            sendMustBeRefused(r.token(), r.index(), true, "ANSWER_DUP", "a repeated answer");
+            sendMustBeRefused(r.token(), r.index(), true, r.op(), "a repeated answer");
+        }
+        for (RepeatWt r : List.copyOf(repeatWts)) {
+            repeatWts.remove(r);
+            sendWtMustBeRefused(r);
         }
     }
 
