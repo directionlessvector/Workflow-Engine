@@ -171,7 +171,7 @@ public final class Driver {
         Snapshot snapshot = Snapshot.load(cluster.dataSource());
         List<Violation> all = new ArrayList<>(violations);
         all.addAll(sampled.values());
-        all.addAll(Invariants.all(snapshot, expected));
+        all.addAll(Invariants.all(snapshot, expected, cluster.faults().hitWorkflows()));
         all.addAll(Invariants.effectOncePerKey(snapshot, downstream.calls()));
         all.addAll(Invariants.fencingSound(cluster.writeLog().writes()));
         if (options.rules() != null) {
@@ -546,10 +546,12 @@ public final class Driver {
 
     private void scan() {
         int queued = 0;
+        int timers = 0;
         for (int i = 0; i < cluster.serverCount(); i++) {
             queued += cluster.server(i).scanner().scanOnce();
+            timers += cluster.server(i).timerRescanner().rescanOnce();
         }
-        log("SCAN", "requeued=" + queued);
+        log("SCAN", "requeued=" + queued + " timers=" + timers);
     }
 
     /** Starting a workflow id that is RUNNING must be refused; once its run is closed the id may be started again. */
@@ -575,6 +577,18 @@ public final class Driver {
             }
             log("DUP_START", id + " refused");
         } catch (RuntimeException e) {
+            if (InjectedFault.in(e)) { // committed, response lost: the start was accepted, as in START
+                UUID run = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).queryForObject(
+                        "SELECT run_id FROM workflow_executions WHERE workflow_id = ? AND state = 0", UUID.class, id);
+                if (running) { // a refusal commits nothing, so a commit that then threw means the engine accepted it
+                    violations.add(new Violation("I7", id, run, "a second start of a RUNNING workflow id was accepted"));
+                } else {
+                    plans.put(run, plan);
+                    expected.put(run, plan.expected());
+                }
+                log("DUP_START", id + " committed, then threw; run=" + run);
+                return;
+            }
             violations.add(new Violation("SIM", id, null, "duplicate start threw " + e));
             log("DUP_START", id + " threw " + e.getClass().getSimpleName());
         }

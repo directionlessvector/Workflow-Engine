@@ -28,6 +28,13 @@ public class TimerProcessor {
 
     private record Entry(Instant fireAt, long taskId, TimerTask task) {}
 
+    /** Task ids are per shard, so a timer is identified by both. */
+    private record Key(int shardId, long taskId) {
+        static Key of(TimerTask t) {
+            return new Key(t.shardId(), t.taskId());
+        }
+    }
+
     private final Clock clock;
     private final Duration retryDelay;
     private final PriorityQueue<Entry> heap =
@@ -46,19 +53,37 @@ public class TimerProcessor {
         this.handler = handler;
     }
 
-    /** Call after the transaction that wrote the timer row has committed, never before. */
+    /** Everything in the heap or being fired. A timer is never in the heap twice (ADR-031). Guarded by {@code this}. */
+    private final java.util.Set<Key> known = new java.util.HashSet<>();
+
+    /** Call after the transaction that wrote the timer row has committed, never before. A timer already known is not added again. */
     public synchronized void schedule(TimerTask task) {
-        if (dropped.contains(task.shardId())) {
-            return;
+        scheduleIfAbsent(task);
+    }
+
+    /** The rescan's schedule: adds the timer unless the heap holds it, it is being fired, or its shard was dropped. Returns whether it added. */
+    public synchronized boolean scheduleIfAbsent(TimerTask task) {
+        if (dropped.contains(task.shardId()) || !known.add(Key.of(task))) {
+            return false;
         }
         heap.add(new Entry(task.fireAt(), task.taskId(), task));
         notifyAll();
+        return true;
+    }
+
+    private synchronized void forget(TimerTask task) {
+        known.remove(Key.of(task));
     }
 
     /** Drops everything in memory and loads {@code timers}. Used at startup. */
     public synchronized void reset(Collection<TimerTask> timers) {
         heap.clear();
-        timers.forEach(t -> heap.add(new Entry(t.fireAt(), t.taskId(), t)));
+        known.clear();
+        timers.forEach(t -> {
+            if (known.add(Key.of(t))) {
+                heap.add(new Entry(t.fireAt(), t.taskId(), t));
+            }
+        });
         notifyAll();
     }
 
@@ -66,7 +91,11 @@ public class TimerProcessor {
     public synchronized void loadShard(int shardId, Collection<TimerTask> timers) {
         dropShard(shardId);
         dropped.remove(shardId);
-        timers.forEach(t -> heap.add(new Entry(t.fireAt(), t.taskId(), t)));
+        timers.forEach(t -> {
+            if (known.add(Key.of(t))) {
+                heap.add(new Entry(t.fireAt(), t.taskId(), t));
+            }
+        });
         notifyAll();
     }
 
@@ -74,6 +103,7 @@ public class TimerProcessor {
     public synchronized void dropShard(int shardId) {
         dropped.add(shardId);
         heap.removeIf(e -> e.task().shardId() == shardId);
+        known.removeIf(k -> k.shardId() == shardId);
     }
 
     /** The task ids held for one shard, in fire order. */
@@ -101,7 +131,9 @@ public class TimerProcessor {
             try {
                 handler.accept(due.task());
                 handled++;
+                forget(due.task());
             } catch (FencedException | ShardNotOwnedException lost) {
+                forget(due.task());
                 // another owner holds the shard, or this server gave it up: the timer is theirs now, retrying
                 // here would fire it a second time or loop forever (ADR-025)
                 LOG.log(System.Logger.Level.WARNING, "timer " + due.taskId() + " dropped, shard is not ours: " + lost.getMessage());
@@ -109,6 +141,7 @@ public class TimerProcessor {
                 LOG.log(System.Logger.Level.WARNING, "timer " + due.taskId() + " failed, retrying in " + retryDelay + ": " + e);
                 synchronized (this) {
                     Instant retryAt = clock.instant().plus(retryDelay);
+                    known.add(Key.of(due.task()));
                     heap.add(new Entry(retryAt, due.taskId(), due.task()));
                 }
                 return handled; // do not spin on a failing timer within one pass

@@ -25,6 +25,11 @@ public final class Invariants {
     private Invariants() {}
 
     public static List<Violation> all(Snapshot s, Map<UUID, Expected> expected) {
+        return all(s, expected, java.util.Set.of());
+    }
+
+    /** {@code hitByFaults}: workflows a commit-then-exception landed on; O1 holds them to a bound, not the exact plan. */
+    public static List<Violation> all(Snapshot s, Map<UUID, Expected> expected, java.util.Set<String> hitByFaults) {
         List<Violation> v = new ArrayList<>();
         v.addAll(terminalOnce(s));
         v.addAll(terminalAtQuiescence(s));
@@ -32,7 +37,7 @@ public final class Invariants {
         v.addAll(noLostWorkflow(s));
         v.addAll(monotonicTime(s));
         v.addAll(singleLiveRun(s));
-        v.addAll(outcomes(s, expected));
+        v.addAll(outcomes(s, expected, hitByFaults));
         return v;
     }
 
@@ -388,8 +393,20 @@ public final class Invariants {
 
     // ------------------------------------------------------------------ O1
 
-    /** Each run ends in the status and result its seeded plan predicts. */
+    /** Each run ends in the status and result its seeded plan predicts, exactly. */
     public static List<Violation> outcomes(Snapshot s, Map<UUID, Expected> expected) {
+        return outcomes(s, expected, java.util.Set.of());
+    }
+
+    /**
+     * As {@link #outcomes(Snapshot, Map)}, but for a workflow in {@code hitByFaults} (a commit-then-exception landed on it)
+     * the plan is a lower bound, in one direction only. A commit that is followed by an exception loses a response the
+     * engine had already acted on: a polled activity is started but never run, so it ends by START_TO_CLOSE and retries.
+     * That costs an attempt, shifts the per-attempt script, and can exhaust the policy. So such a workflow may use more
+     * attempts than planned and may fail where the plan completes (its later activities then never run). It may not use
+     * fewer attempts, complete a plan that fails, complete with another result, or stay open: those stay violations.
+     */
+    public static List<Violation> outcomes(Snapshot s, Map<UUID, Expected> expected, java.util.Set<String> hitByFaults) {
         List<Violation> v = new ArrayList<>();
         Map<UUID, Snapshot.RunRow> byRun = s.runs().stream().collect(Collectors.toMap(Snapshot.RunRow::runId, r -> r));
         byRun.forEach((runId, row) -> {
@@ -399,6 +416,7 @@ public final class Invariants {
         });
         expected.forEach((runId, want) -> {
             Snapshot.RunRow row = byRun.get(runId);
+            boolean loose = row != null && hitByFaults.contains(row.workflowId());
             if (row == null) {
                 v.add(new Violation("O1", "?", runId, "no run in the database; planned " + want));
                 return;
@@ -412,15 +430,15 @@ public final class Invariants {
                 if (!want.completes() || !want.result().equals(got)) {
                     v.add(new Violation("O1", row.workflowId(), runId, "COMPLETED with \"" + got + "\"; planned " + want));
                 }
-            } else if (terminal instanceof Event.WorkflowExecutionFailed) {
-                if (want.completes()) {
-                    v.add(new Violation("O1", row.workflowId(), runId, "FAILED; planned " + want));
+            } else if (terminal instanceof Event.WorkflowExecutionFailed failed) {
+                if (want.completes() && !loose) {
+                    v.add(new Violation("O1", row.workflowId(), runId, "FAILED (" + failed.failure() + "); planned " + want));
                 }
             } else {
                 v.add(new Violation("O1", row.workflowId(), runId, terminal.getClass().getSimpleName() + "; planned " + want));
             }
             if (terminal != null) {
-                v.addAll(activityRuns(row.workflowId(), runId, s.eventsOf(runId), want));
+                v.addAll(activityRuns(row.workflowId(), runId, s.eventsOf(runId), want, loose, terminal instanceof Event.WorkflowExecutionFailed));
             }
         });
         return v;
@@ -433,7 +451,7 @@ public final class Invariants {
      */
     // Assumes the sim's plans: schedule-to-start is a day, so no activity ends without an ActivityTaskStarted. A plan with a short
     // schedule-to-start must treat "timed out SCHEDULE_TO_START, no Started" as a valid ending here.
-    private static List<Violation> activityRuns(String workflowId, UUID runId, List<Event> events, Expected want) {
+    private static List<Violation> activityRuns(String workflowId, UUID runId, List<Event> events, Expected want, boolean loose, boolean failed) {
         List<Violation> v = new ArrayList<>();
         Map<Long, Integer> stepOf = new java.util.HashMap<>(); // scheduled event id -> plan step
         Map<Integer, Integer> scheduledTimes = new java.util.TreeMap<>();
@@ -460,11 +478,16 @@ public final class Invariants {
             }
         });
         planned.forEach((step, attempts) -> {
+            boolean cutShort = loose && failed; // a fault made the workflow fail before this activity could run to its end
             if (!scheduledTimes.containsKey(step)) {
-                v.add(new Violation("O1", workflowId, runId, "activity " + step + " was planned but never scheduled"));
+                if (!cutShort) {
+                    v.add(new Violation("O1", workflowId, runId, "activity " + step + " was planned but never scheduled"));
+                }
             } else if (!attemptOf.containsKey(step)) {
-                v.add(new Violation("O1", workflowId, runId, "activity " + step + " has no ActivityTaskStarted; planned to end on attempt " + attempts));
-            } else if (!attemptOf.get(step).equals(attempts)) {
+                if (!cutShort) {
+                    v.add(new Violation("O1", workflowId, runId, "activity " + step + " has no ActivityTaskStarted; planned to end on attempt " + attempts));
+                }
+            } else if (loose ? attemptOf.get(step) < attempts : !attemptOf.get(step).equals(attempts)) {
                 v.add(new Violation("O1", workflowId, runId, "activity " + step + " ended on attempt " + attemptOf.get(step) + "; planned attempt " + attempts));
             }
         });

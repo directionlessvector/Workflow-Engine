@@ -138,4 +138,74 @@ class OutcomeAttemptsTest {
         assertThat(e.completes()).isTrue();
         assertThat(e.activities()).containsExactly(new ActivityRun(0, 2));
     }
+
+    // ------------------------------------------------------------------ under faults (S2b, ADR-031 finding)
+    // A commit that is followed by an exception loses a response the engine had already acted on: a polled activity
+    // is started but never run (it ends by START_TO_CLOSE and retries), so attempts shift and a workflow the plan
+    // completes can fail. Only for a workflow a fault hit, and only in that direction.
+
+    private static final java.util.Set<String> HIT = java.util.Set.of("w");
+
+    @Test
+    void underAFaultMoreAttemptsThanPlannedAreAllowed() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
+        var plan = Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1))));
+        assertThat(Invariants.outcomes(s, plan, HIT)).isEmpty();
+        assertThat(rules(Invariants.outcomes(s, plan))).containsExactly("O1"); // the same history without a fault is a violation
+    }
+
+    @Test
+    void underAFaultFewerAttemptsThanPlannedAreStillReported() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 1), done(4, 2, "r0"), completed(5, 4, "r0"));
+        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 2)))), HIT);
+        assertThat(rules(v)).containsExactly("O1");
+        assertThat(v.get(0).detail()).contains("attempt");
+    }
+
+    @Test
+    void underAFaultAWorkflowThePlanCompletesMayFailAndItsLaterActivitiesNeedNotRun() {
+        var s = one(FAILED, started(1, 0), act(2, 0), ran(3, 2, 3), bad(4, 2), failed(5, 4));
+        var plan = Map.of(RUN, Expected.completed("r0,r1", List.of(new ActivityRun(0, 1), new ActivityRun(1, 1))));
+        assertThat(Invariants.outcomes(s, plan, HIT)).isEmpty();
+        assertThat(rules(Invariants.outcomes(s, plan))).contains("O1");
+    }
+
+    @Test
+    void underAFaultAnActivityNeverScheduledIsStillReportedIfTheWorkflowCompleted() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 1), done(4, 2, "r0"), completed(5, 4, "r0,r1"));
+        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0,r1", List.of(new ActivityRun(0, 1), new ActivityRun(1, 1)))), HIT);
+        assertThat(rules(v)).containsExactly("O1");
+        assertThat(v.get(0).detail()).contains("activity 1").contains("never scheduled");
+    }
+
+    @Test
+    void underAFaultAWrongResultIsStillReported() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 1), done(4, 2, "r0"), completed(5, 4, "WRONG"));
+        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1)))), HIT);
+        assertThat(rules(v)).containsExactly("O1");
+    }
+
+    @Test
+    void underAFaultAPlanThatFailsMustNotComplete() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
+        var v = Invariants.outcomes(s, Map.of(RUN, Expected.failed(List.of(new ActivityRun(0, 3)))), HIT);
+        assertThat(rules(v)).contains("O1");
+    }
+
+    @Test
+    void underAFaultAWorkflowThatIsStillRunningIsReported() {
+        var s = one(RUNNING_STATE, started(1, 0), act(2, 0), ran(3, 2, 1));
+        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1)))), HIT);
+        assertThat(rules(v)).containsExactly("O1");
+        assertThat(v.get(0).detail()).contains("RUNNING");
+    }
+
+    @Test
+    void aFaultOnAnotherWorkflowLoosensNothingHere() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
+        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1)))), java.util.Set.of("other"));
+        assertThat(rules(v)).containsExactly("O1");
+    }
+
+    private static final int RUNNING_STATE = 0;
 }

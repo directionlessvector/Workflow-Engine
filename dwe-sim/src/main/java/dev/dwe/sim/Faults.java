@@ -24,6 +24,7 @@ public final class Faults {
     private final List<Fired> fired = new ArrayList<>();
     private boolean commitArmed;
     private int commitSkip;
+    private final java.util.Set<String> hit = new java.util.TreeSet<>();
 
     public static Set<String> parse(String spec) {
         if (spec == null || spec.isBlank() || spec.equals("none")) {
@@ -59,18 +60,25 @@ public final class Faults {
     }
 
     /** Called by the DataSource right after a store write's commit succeeded. */
-    synchronized void afterStoreCommit(String what) throws InjectedFault {
+    synchronized void afterStoreCommit(String what, String workflowId) throws InjectedFault {
         if (commitArmed && commitSkip > 0) {
             commitSkip--;
         } else if (commitArmed) {
             commitArmed = false;
             record(COMMIT_EXC, "exception after the commit of " + what);
+            hit.add(workflowId);
             throw new InjectedFault("injected: connection lost after commit of " + what);
         }
     }
 
+    /** Workflows a commit-then-exception landed on in this run: their outcome is checked against a bound (O1). */
+    public synchronized Set<String> hitWorkflows() {
+        return Set.copyOf(hit);
+    }
+
     public synchronized void clear() {
         fired.clear();
+        hit.clear();
         commitArmed = false;
     }
 }

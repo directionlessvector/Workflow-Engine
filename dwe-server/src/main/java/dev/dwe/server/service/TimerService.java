@@ -17,7 +17,8 @@ public class TimerService {
         processor.setHandler(this::fire);
     }
 
-    void fire(TimerTask timer) {
+    /** Public so the simulation can fire one timer twice (ADR-031); the processor is the only production caller. */
+    public void fire(TimerTask timer) {
         switch (timer.kind()) {
             case TimerTask.USER_TIMER -> workflows.fireUserTimer(timer);
             case TimerTask.ACTIVITY_SCHEDULE_TO_START -> activities.fireScheduleToStart(timer);

@@ -410,6 +410,37 @@ public class HistoryStore { // not final: the sim decorates it to record committ
         }
     }
 
+    /** The rescan's read (ADR-031): timer rows due by {@code cutoff}, after {@code after} in (fire_at, task_id) order, at most {@code limit}; uses ix_timer_fire. */
+    public static final String TIMERS_DUE_SQL = "SELECT task_id, fire_at, workflow_id, run_id, kind, started_event_id, attempt"
+            + " FROM timer_tasks WHERE shard_id = ? AND fire_at <= ? AND (fire_at, task_id) > (?, ?)"
+            + " ORDER BY fire_at, task_id LIMIT ?";
+
+    /**
+     * Timer rows with {@code fire_at <= cutoff}, oldest first, strictly after {@code after} (null: from the start), at most {@code limit}.
+     * {@code cutoff} comes from the caller's clock, never the database's; a read, no fence, no write.
+     */
+    public List<TimerTask> loadTimersDueBy(int shardId, Instant cutoff, TimerTask after, int limit) {
+        Instant afterAt = after == null ? Instant.parse("-4712-01-01T00:00:00Z") : after.fireAt();
+        long afterId = after == null ? Long.MIN_VALUE : after.taskId();
+        try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(TIMERS_DUE_SQL)) {
+            ps.setInt(1, shardId);
+            ps.setTimestamp(2, Timestamp.from(cutoff));
+            ps.setTimestamp(3, Timestamp.from(afterAt));
+            ps.setLong(4, afterId);
+            ps.setInt(5, limit);
+            List<TimerTask> timers = new java.util.ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    timers.add(new TimerTask(shardId, rs.getLong(1), rs.getTimestamp(2).toInstant(), rs.getString(3),
+                            rs.getObject(4, UUID.class), rs.getInt(5), rs.getLong(6), rs.getInt(7)));
+                }
+            }
+            return timers;
+        } catch (SQLException e) {
+            throw new DatabaseException("load due timers failed", e);
+        }
+    }
+
     /** One event by id, for handlers that need what a starting event said (a timer's id). */
     public Optional<Event> readEvent(int shardId, String workflowId, UUID runId, long eventId) {
         try (Connection c = dataSource.getConnection();

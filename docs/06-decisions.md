@@ -863,3 +863,48 @@ delivery is the same key and is counted as a redelivery, not a violation; and **
 **Rejected.** *Requiring each key to reach the downstream exactly once.* Unachievable with at-least-once delivery; the key exists so the downstream can deduplicate, and the counting mock does exactly that.
 
 **Consequence.** No §1 invariant changes. The project claims stable keys and an effect that can be made idempotent; it does not claim exactly-once effects (the same line as ADR-015).
+
+## ADR-031 — A periodic timer rescan finds timer rows whose in-memory schedule was lost
+
+(ADR-030 is reserved for the event-time clamp, S2c.)
+
+**Context.** Found by the S2b simulation (fault `COMMIT_EXC`, directed repro `aCommitFollowedByAnExceptionLosesNothing`, seeded repro seed 1 of 20 workflows, 2 servers x 3 shards).
+A store write commits and then `commit()` throws (a lost acknowledgement). Services push to memory only after the store call returns: `matching.push` for the outbox rows and `timers.schedule`
+for the timer rows, inside `WorkflowService.push` and `ActivityService.push`. After a commit that threw, the rows are durable and the pushes were skipped. Outbox rows are re-found by the
+transfer scan (ADR-026); **timer rows were re-found by nothing**: the heap is rebuilt only when a shard is adopted. Symptom: a workflow-task or activity poll whose response was lost left a
+started task with its timeout row in `timer_tasks`, an empty heap and an empty outbox, so no worker had the task and nothing would ever time it out (12 of 20 runs stuck at seed 1, I1 and O1 red,
+I4 green because the row exists). Production exposure: a connection that drops after PostgreSQL applied the commit.
+
+**Audit of the same class (in-memory effects that run only after a store call returns normally).**
+| Effect | If the commit succeeded but threw |
+|---|---|
+| `timers.schedule` (every `push(AppendResult/ChangeResult)`, 11 sites in the two services) | **no recovery until the shard is next adopted** (this ADR) |
+| `matching.push` of new outbox rows (start, every append that schedules a task) | transfer scan re-queues rows older than `scan-age` (2 s) within one scan interval (1 s) |
+| requeue `matching.push(task)` in a failed start (`startWorkflowTask`, `ActivityService.start`) | the row is already deleted: the next poll finds the task stale and deletes nothing (a fenced no-op); correct |
+| `matching` queued/being-started sets | `release` runs in `finally`; no leak |
+| timer handler that committed then threw, inside `runDue` | `runDue` re-adds the entry after `dwe.timer.retry-delay`; the handler then finds its row consumed (`TimerGoneException`) or state moved and discards |
+| `TaskIdAllocator` counter | advanced before the commit, never reused; ids only skip |
+| `ShardContext`, owned map, fence listener | changed only by a `FencedException`, never by a post-commit failure |
+Nothing else is left without a recovery. The two paths that depend on a scan (`matching`, timers) now have one each.
+
+**Decision.** `TimerRescanner` (package `dev.dwe.server.timer`), modelled on `TransferScanner`.
+1. Per owned shard, one pass reads at most `dwe.timer.rescan-batch` (500) rows of `timer_tasks` with `fire_at <= clock.instant() - dwe.timer.rescan-grace` (default 2 s), ordered by `(fire_at, task_id)`
+   after a per-shard keyset cursor, using `ix_timer_fire (shard_id, fire_at)`, and hands each to `TimerProcessor.scheduleIfAbsent`. "Due" is the injected `Clock`, never the database's `now()`,
+   so the simulation does not depend on real time (ADR-028). The grace period lets the normal heap path win; a row the heap holds is skipped.
+2. **No duplicate heap entries.** `TimerProcessor` keeps a set of `(shard_id, task_id)` for everything in the heap or being fired. `schedule` and `scheduleIfAbsent` both add only what is not known; the key
+   is removed when the handler finishes, kept when `runDue` re-adds a failed one, dropped with its shard. A shard this server lost (`dropShard`, or not in `ownedShardIds`) is refused.
+3. **Firing a timer twice is harmless, for every kind**, because every handler does its work in one transaction that also deletes its own timer row (`withConsumedTimers`, `TimerGoneException`
+   on 0 rows) and is guarded by the state it acts on; the second fire discards. Proven for the six kinds, sequentially and with two threads (`DoubleFireTest`). This is what makes the one remaining race
+   (a row read, then fired normally, then scheduled by the rescan) safe.
+4. **No starvation.** The cursor advances past what a pass examined; a pass that returns fewer than a batch ends the cycle and the next starts from the beginning. Rows that keep failing (re-added, still in the table,
+   always overdue) therefore cannot hide newer overdue rows behind them: every row is examined once per cycle of `ceil(overdue / batch)` passes.
+5. It runs on its own daemon thread every `dwe.timer.rescan-interval` (1 s) only if `dwe.timer.rescan-enabled` and `dwe.shard.background` are true. The sim sets `dwe.shard.background=false` and grace 0 and calls
+   `rescanOnce()` from its SCAN step. It writes nothing; no conditional write or fence changes (CLAUDE.md section 1 unchanged).
+
+**Rejected.** *Schedule from the committed rows after a failed call.* The caller of a store call that threw cannot know whether the commit applied (a lost ack and a rollback look the same), so it would have to read
+back what the transaction wrote, at every one of the 11 call sites, and it only covers a failure the same process observes: a thread paused between commit and `schedule`, or any other lost push, stays lost. The rescan covers
+all of them with one mechanism and mirrors ADR-026. *Scheduling before the commit* is the opposite error (a timer could fire for a row that is not yet visible) and breaks the rule that nothing is published before commit.
+
+**Cost and worst-case delay.** One indexed range read per owned shard per `rescan-interval`; with a healthy heap it returns no rows. Memory: one key per heap entry. A timer whose push was lost fires at most
+`grace + interval` after its fire time (3 s with the defaults) plus `(cycles - 1) x interval` when more than one batch is overdue, and plus the retry delay if its first fire fails. Those are bounds from the configuration, not
+measurements; no timing of the query has been taken (TBD). Timers that were never lost are unaffected: they still fire from the heap on time.

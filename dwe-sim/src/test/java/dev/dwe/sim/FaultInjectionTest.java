@@ -104,6 +104,7 @@ class FaultInjectionTest {
             c.advanceAll(java.time.Duration.ofSeconds(1));
             tolerating(() -> server.timers().runDue());
             tolerating(() -> server.scanner().scanOnce());
+            tolerating(() -> server.timerRescanner().rescanOnce());
             var rows = new org.springframework.jdbc.core.JdbcTemplate(c.dataSource())
                     .queryForList("SELECT state FROM workflow_executions WHERE run_id = ?", Integer.class, runId);
             if (!rows.isEmpty() && rows.get(0) != 0) {
@@ -120,7 +121,6 @@ class FaultInjectionTest {
      * poll commits WorkflowTaskStarted and its WORKFLOW_TASK_TIMEOUT row, the response is lost, and no worker has the task and
      * no timer will ever time it out. Disabled until the owner decides how to handle it; see docs/07-progress.md.
      */
-    @org.junit.jupiter.api.Disabled("engine finding: a timer row written by a commit that then throws is never scheduled in memory")
     @Test
     void aCommitFollowedByAnExceptionLosesNothing() {
         // the k-th committed store write of one workflow's life succeeds and then reports failure; for every k the run must still complete

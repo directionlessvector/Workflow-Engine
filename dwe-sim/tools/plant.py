@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plants one engine bug, searches seeds for the first one a checker catches, and restores the file.
 
-    python3 dwe-sim/tools/plant.py <name> [--seeds 1-40] [--workflows 100] [--servers 2] [--shards 3]
+    python3 dwe-sim/tools/plant.py <name> [--seeds 1-40] [--workflows 100] [--servers 2] [--shards 3] [--faults COMMIT_EXC]
     python3 dwe-sim/tools/plant.py --list
 
 S1 plants by editing source for the length of the run. S3 turns the catching seeds into regression tests with a
@@ -44,6 +44,11 @@ MUTATIONS = {
         ("                                .withTransitions(close(token))\n",
          "                                .withTransitions(new ActivityTransition(token.scheduledEventId(), ActivityRow.STARTED, row.attempt(), ActivityRow.CLOSED, row.attempt(), null, null))\n"),
     ], None, "a late answer for an earlier attempt completes the attempt now in flight"),
+    # ADR-031. Needs --faults COMMIT_EXC: a commit that then throws leaves timer rows the heap never got. Rescan off = the original bug.
+    "timer-rescan-disabled": (S + "timer/TimerRescanner.java", [
+        ("        Set<Integer> owned = ownedShards.get();\n        cursors",
+         "        if (true) {\n            return 0;\n        }\n        Set<Integer> owned = ownedShards.get();\n        cursors"),
+    ], None, "timer rows whose in-memory schedule was lost are never found again (needs --faults COMMIT_EXC)"),
 }
 
 
@@ -54,7 +59,7 @@ def main():
             print(f"{k}: {v[3]}")
         return
     name = a[0]
-    opts = {"seeds": "1-40", "workflows": "100", "servers": "2", "shards": "3", "rules": "", "stop": "true", "hashes": "false"}
+    opts = {"seeds": "1-40", "workflows": "100", "servers": "2", "shards": "3", "rules": "", "stop": "true", "hashes": "false", "faults": ""}
     for i in range(1, len(a) - 1, 2):
         opts[a[i].lstrip("-")] = a[i + 1]
     path, edits, rules, _ = MUTATIONS[name]
@@ -67,6 +72,8 @@ def main():
         assert patched.count(old) == 1, f"{name}: expected one match for {old[:60]!r}, found {patched.count(old)}"
         patched = patched.replace(old, new)
     args = f"--seeds {opts['seeds']} --workflows {opts['workflows']} --servers {opts['servers']} --shards {opts['shards']} --stop-at-first {opts['stop']} --hashes {opts['hashes']}"
+    if opts["faults"]:
+        args += " --faults " + opts["faults"]
     if opts["rules"]:
         rules = opts["rules"].split(",")  # one checker alone: which checker sees this bug?
     if rules:

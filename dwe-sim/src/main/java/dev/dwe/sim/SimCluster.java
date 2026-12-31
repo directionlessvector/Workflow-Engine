@@ -88,6 +88,19 @@ public final class SimCluster implements AutoCloseable {
             return context.getBean(dev.dwe.server.matching.TransferScanner.class);
         }
 
+        public dev.dwe.server.service.TimerService timerService() {
+            return context.getBean(dev.dwe.server.service.TimerService.class);
+        }
+
+        /** This server's virtual wall clock. */
+        public java.time.Instant now() {
+            return clock.instant();
+        }
+
+        public dev.dwe.server.timer.TimerRescanner timerRescanner() {
+            return context.getBean(dev.dwe.server.timer.TimerRescanner.class);
+        }
+
         /** Moves this server's wall clock and its monotonic nanos forward together. */
         public void advance(java.time.Duration d) {
             clock.advance(d);
@@ -198,6 +211,7 @@ public final class SimCluster implements AutoCloseable {
         p.put("dwe.shard.background", "false"); // no renewer, acquirer or dispatcher thread
         p.put("dwe.timer.dispatcher", "false");
         p.put("dwe.transfer.scan-enabled", "false");
+        p.put("dwe.timer.rescan-grace", "0s"); // a timer row the heap lacks is found by the next SCAN step (ADR-031)
         p.put("dwe.matching.poll-timeout", "0ms"); // an empty poll returns at once: the driver never waits
         // No lease or window lapses on real time (ADR-028): a takeover happens only when the driver forces expiry
         // (expireLease) and moves virtual nanos past the fair-share window (Server.advance).

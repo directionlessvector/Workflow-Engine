@@ -35,6 +35,9 @@ public final class Main {
         try (SimCluster cluster = SimCluster.start(SimCluster.Options.of(from).withServers(servers).withShards(shards))) {
             for (long seed = from; seed <= to; seed++) {
                 Driver.Options options = new Driver.Options(seed, workflows).withFaults(faults);
+                if (Boolean.parseBoolean(a.getOrDefault("trace", "false"))) {
+                    options = options.withTrace();
+                }
                 if (rules != null) {
                     options = options.onlyRules(rules);
                 }
@@ -50,6 +53,9 @@ public final class Main {
                         v.millis(), v.completed(), v.failed(), ok ? "ok" : "FAILED");
                 if (Boolean.parseBoolean(a.getOrDefault("profile", "false"))) {
                     System.out.println("  downstream: " + v.effects() + " calls, " + v.redeliveries() + " redeliveries (same key again)");
+                }
+                if (Boolean.parseBoolean(a.getOrDefault("trace", "false"))) {
+                    v.trace().forEach(l -> System.out.println("  T " + l));
                 }
                 if (Boolean.parseBoolean(a.getOrDefault("hashes", "false"))) {
                     System.out.println("  fingerprint=" + v.fingerprint() + " trace=" + v.traceHash());
