@@ -20,8 +20,10 @@ public final class SimDataSource implements DataSource, AutoCloseable {
     private final DataSource delegate;
     private final WriteLog log;
     private final Faults faults;
+    private final int server;
 
-    public SimDataSource(DataSource delegate, WriteLog log, Faults faults) {
+    public SimDataSource(DataSource delegate, WriteLog log, Faults faults, int server) {
+        this.server = server;
         this.delegate = delegate;
         this.log = log;
         this.faults = faults;
@@ -44,7 +46,7 @@ public final class SimDataSource implements DataSource, AutoCloseable {
                 if (method.getName().equals("commit") && method.getParameterCount() == 0) {
                     var written = log.committed();
                     if (written != null) {
-                        faults.afterStoreCommit(written.kind() + " " + written.workflowId(), written.runId(), log.activityStart());
+                        faults.afterStoreCommit(written.kind() + " " + written.workflowId(), written.runId(), log.activityStart(), server);
                     }
                 }
                 return result;

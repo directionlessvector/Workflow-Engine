@@ -15,7 +15,7 @@ class FaultsTest {
     void aCommitExceptionOnTheCommitThatStartsAnActivityLosesThatAttempt() throws Exception {
         Faults f = new Faults();
         f.armCommitException();
-        assertThatThrownBy(() -> f.afterStoreCommit("change wf-2", RUN_A, new WriteLog.ActivityStart(7, 2))).isInstanceOf(InjectedFault.class);
+        assertThatThrownBy(() -> f.afterStoreCommit("change wf-2", RUN_A, new WriteLog.ActivityStart(7, 2), 0)).isInstanceOf(InjectedFault.class);
         assertThat(f.lostAttempts().of(RUN_A)).containsEntry(7L, java.util.Set.of(2));
     }
 
@@ -23,7 +23,7 @@ class FaultsTest {
     void aCommitExceptionOnAnyOtherWriteLosesNoAttempt() throws Exception {
         Faults f = new Faults();
         f.armCommitException();
-        assertThatThrownBy(() -> f.afterStoreCommit("append wf-3", RUN_A, null)).isInstanceOf(InjectedFault.class);
+        assertThatThrownBy(() -> f.afterStoreCommit("append wf-3", RUN_A, null, 0)).isInstanceOf(InjectedFault.class);
         assertThat(f.lostAttempts().isEmpty()).isTrue();
     }
 
@@ -31,7 +31,7 @@ class FaultsTest {
     void aSkippedCommitLosesNothingAndClearForgetsEverything() throws Exception {
         Faults f = new Faults();
         f.armCommitException(1);
-        f.afterStoreCommit("change wf-1", RUN_A, new WriteLog.ActivityStart(5, 1)); // skipped
+        f.afterStoreCommit("change wf-1", RUN_A, new WriteLog.ActivityStart(5, 1), 0); // skipped
         assertThat(f.lostAttempts().isEmpty()).isTrue();
         f.recordLostAttempt(RUN_A, 4, 1);
         f.clear();
@@ -53,5 +53,24 @@ class FaultsTest {
         f.recordLostAttempt(RUN_B, 5, 1);
         assertThat(f.lostAttempts().of(RUN_A)).isEmpty();
         assertThat(f.lostAttempts().of(RUN_B)).containsEntry(5L, java.util.Set.of(1));
+    }
+
+    @Test
+    void anOwnerDropAfterTheNthCommitKillsThatServerAndSurfacesAFailure() throws Exception {
+        Faults f = new Faults();
+        var killed = new java.util.ArrayList<Integer>();
+        f.setDropper(server -> {
+            killed.add(server);
+            return java.util.Set.of(1, 2);
+        });
+        f.armOwnerDropAfterCommit(1);
+        f.afterStoreCommit("append wf-1", RUN_A, null, 1); // skipped
+        assertThat(killed).isEmpty();
+        assertThatThrownBy(() -> f.afterStoreCommit("change wf-2", RUN_A, new WriteLog.ActivityStart(7, 1), 1)).isInstanceOf(InjectedFault.class);
+        assertThat(killed).containsExactly(1);
+        assertThat(f.takePendingDrops()).containsExactly(new Faults.Dropped(1, java.util.Set.of(1, 2)));
+        assertThat(f.lostAttempts().of(RUN_A)).as("it died holding a freshly started attempt").containsEntry(7L, java.util.Set.of(1));
+        f.afterStoreCommit("append wf-3", RUN_A, null, 1); // disarmed after one
+        assertThat(killed).hasSize(1);
     }
 }

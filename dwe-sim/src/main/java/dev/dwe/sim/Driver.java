@@ -258,6 +258,15 @@ public final class Driver {
             // the engine committed and then reported a failure: the caller does not know what happened, and carries on
             log("FAULT_SURFACED", attempting + " " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
+        recoverDrops();
+    }
+
+    /** A server process died inside a request: the leases are forced to expire and the others (or the restarted server) take over before the next step. */
+    private void recoverDrops() {
+        for (Faults.Dropped d : cluster.faults().takePendingDrops()) {
+            cluster.recover(d.server(), d.shards());
+            log("TAKEOVER", "server " + d.server() + " restarted, shards " + d.shards() + " taken over from their rows");
+        }
     }
 
     // ----------------------------------------------------------------------------------- faults
@@ -322,6 +331,18 @@ public final class Driver {
             case Faults.COMMIT_EXC -> {
                 cluster.faults().armCommitException();
                 log("FAULT_ARMED", Faults.COMMIT_EXC + " the next store write will commit and then throw");
+            }
+            case Faults.OWNER_DROP -> {
+                if (rnd.nextBoolean()) { // between two requests: the process dies now
+                    int victim = rnd.nextInt(cluster.serverCount());
+                    var held = cluster.drop(victim);
+                    cluster.faults().record(Faults.OWNER_DROP, "server " + victim + " died between requests; it held shards " + held);
+                    cluster.recover(victim, held);
+                    log("TAKEOVER", "server " + victim + " restarted, shards " + held + " taken over from their rows");
+                } else { // between two operations of one request: the next committed write is the server's last
+                    cluster.faults().armOwnerDropAfterCommit(rnd.nextInt(3));
+                    log("FAULT_ARMED", Faults.OWNER_DROP + " the server that commits a write soon dies before that request's in-memory effects");
+                }
             }
             case Faults.PARTITION -> {
                 if (partitionLeft > 0) {

@@ -119,17 +119,19 @@ public final class SimCluster implements AutoCloseable {
     private static final class Wiring implements org.springframework.beans.factory.config.BeanPostProcessor {
         private final WriteLog log;
         private final Faults faults;
+        private final int server;
         private DataSource wrapped;
 
-        Wiring(WriteLog log, Faults faults) {
+        Wiring(WriteLog log, Faults faults, int server) {
             this.log = log;
             this.faults = faults;
+            this.server = server;
         }
 
         @Override
         public Object postProcessAfterInitialization(Object bean, String name) {
             if (bean instanceof DataSource ds && !(bean instanceof SimDataSource)) {
-                wrapped = new SimDataSource(ds, log, faults);
+                wrapped = new SimDataSource(ds, log, faults, server);
                 return wrapped;
             }
             if (bean != null && bean.getClass() == dev.dwe.server.history.HistoryStore.class) {
@@ -164,6 +166,7 @@ public final class SimCluster implements AutoCloseable {
             for (int i = 0; i < options.servers(); i++) {
                 VirtualClock virtual = new VirtualClock();
                 VirtualTicker ticker = new VirtualTicker();
+                final int index = i;
                 Clock engineClock = options.clockWrapper() != null ? options.clockWrapper().apply(virtual) : virtual;
                 ConfigurableApplicationContext ctx = new SpringApplicationBuilder(DweServerApplication.class)
                         .web(WebApplicationType.NONE)
@@ -173,13 +176,14 @@ public final class SimCluster implements AutoCloseable {
                             c.registerBean("idSource", IdSource.class, () -> ids);
                             c.registerBean("ticker", dev.dwe.server.config.Ticker.class, () -> ticker);
                             c.registerBean("simWiring", org.springframework.beans.factory.config.BeanPostProcessor.class,
-                                    () -> new Wiring(writeLog, faults));
+                                    () -> new Wiring(writeLog, faults, index));
                         })
                         .run(args(properties(pg, options, i)));
                 if (cluster == null) {
                     cluster = new SimCluster(ctx.getBean(DataSource.class), options);
                     cluster.writeLog = writeLog;
                     cluster.faults = faults;
+                    faults.setDropper(cluster::drop);
                     cluster.seededIds = seeded;
                     new JdbcTemplate(cluster.dataSource).execute(SimDatabase.RESET);
                 }
@@ -292,6 +296,37 @@ public final class SimCluster implements AutoCloseable {
     public void expireLease(int shardId) {
         new JdbcTemplate(dataSource).update(
                 "UPDATE shards SET lease_expires_at = now() - interval '1 second' WHERE shard_id = ?", shardId);
+    }
+
+    /**
+     * Process death of one server: its queues and timer heap are gone, its shards are forgotten, no lease is released.
+     * Returns the shards it held.
+     */
+    public java.util.Set<Integer> drop(int index) {
+        Server s = servers.get(index);
+        java.util.Set<Integer> held = s.shards().ownedShardIds();
+        for (int shardId : held) {
+            s.matching().dropShard(shardId);
+            s.timers().dropShard(shardId);
+        }
+        s.shards().stop();
+        return held;
+    }
+
+    /**
+     * The takeover after {@link #drop}: the dead server's leases are forced to expire (the only way a lease ends in the sim),
+     * the other servers acquire what they can, and the dropped server comes back as a fresh process (empty memory) and
+     * takes whatever is still free. Every shard is served again when this returns.
+     */
+    public void recover(int droppedIndex, java.util.Set<Integer> held) {
+        held.forEach(this::expireLease);
+        for (int i = 0; i < servers.size(); i++) {
+            if (i != droppedIndex) {
+                servers.get(i).shards().acquirePass();
+            }
+        }
+        servers.get(droppedIndex).shards().start();
+        servers.get(droppedIndex).shards().acquirePass();
     }
 
     public VirtualClock clock(int index) {

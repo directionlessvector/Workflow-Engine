@@ -55,12 +55,47 @@ public final class Faults {
         commitSkip = skip;
     }
 
+    /** A server that was dropped inside a request: which one, and the shards it held. Recovery (a takeover) is the driver's step. */
+    public record Dropped(int server, java.util.Set<Integer> shards) {}
+
+    private boolean dropArmed;
+    private int dropSkip;
+    private final List<Dropped> pendingDrops = new ArrayList<>();
+    private java.util.function.IntFunction<Set<Integer>> dropper = server -> Set.of();
+
+    /** How the cluster kills a server process (set once by the cluster). */
+    void setDropper(java.util.function.IntFunction<Set<Integer>> dropper) {
+        this.dropper = dropper;
+    }
+
+    /**
+     * The store write after the next {@code skip} committed ones is the last thing its server does: it commits, the process
+     * dies (queues, timer heap and shards forgotten, no lease released) before the request's in-memory effects, and the caller
+     * sees a failure. That is a crash between two operations of one request.
+     */
+    public synchronized void armOwnerDropAfterCommit(int skip) {
+        dropArmed = true;
+        dropSkip = skip;
+    }
+
+    /** How many drops wait for their takeover. */
+    public synchronized int peekPendingDrops() {
+        return pendingDrops.size();
+    }
+
+    /** Servers dropped inside a request since the last call, oldest first. The driver takes them over. */
+    public synchronized List<Dropped> takePendingDrops() {
+        List<Dropped> out = List.copyOf(pendingDrops);
+        pendingDrops.clear();
+        return out;
+    }
+
     public synchronized void disarm() {
         commitArmed = false;
     }
 
     /** Called by the DataSource right after a store write's commit succeeded. */
-    synchronized void afterStoreCommit(String what, java.util.UUID runId, dev.dwe.sim.check.WriteLog.ActivityStart started) throws InjectedFault {
+    synchronized void afterStoreCommit(String what, java.util.UUID runId, dev.dwe.sim.check.WriteLog.ActivityStart started, int server) throws InjectedFault {
         if (commitArmed && commitSkip > 0) {
             commitSkip--;
         } else if (commitArmed) {
@@ -71,6 +106,19 @@ public final class Faults {
                 recordLostAttempt(runId, started.scheduledEventId(), started.attempt());
             }
             throw new InjectedFault("injected: connection lost after commit of " + what);
+        }
+        if (dropArmed && dropSkip > 0) {
+            dropSkip--;
+        } else if (dropArmed) {
+            dropArmed = false;
+            Set<Integer> held = dropper.apply(server);
+            pendingDrops.add(new Dropped(server, held));
+            record(OWNER_DROP, "server " + server + " died after the commit of " + what + "; it held shards " + held
+                    + (started == null ? "" : " (attempt " + started.attempt() + " of activity " + started.scheduledEventId() + " lost)"));
+            if (started != null) {
+                recordLostAttempt(runId, started.scheduledEventId(), started.attempt());
+            }
+            throw new InjectedFault("injected: server " + server + " died after commit of " + what);
         }
     }
 
@@ -85,6 +133,8 @@ public final class Faults {
     }
 
     public synchronized void clear() {
+        pendingDrops.clear();
+        dropArmed = false;
         fired.clear();
         lost.clear();
         commitArmed = false;
