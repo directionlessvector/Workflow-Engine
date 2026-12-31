@@ -71,11 +71,17 @@ public class TimerRescanner {
     /** One pass over every shard this server owns. Returns how many timers it scheduled. */
     public synchronized int rescanOnce() {
         Set<Integer> owned = ownedShards.get();
-        cursors.keySet().retainAll(owned); // a shard we lost starts from the beginning if we get it back
+        cursors.keySet().retainAll(owned); // a cursor of a shard seen as unowned is dropped; a stale one is harmless (new rows sort after it, and a short batch ends the cycle)
         Instant cutoff = clock.instant().minus(grace);
         int scheduled = 0;
         for (int shardId : owned) {
-            List<TimerTask> rows = history.loadTimersDueBy(shardId, cutoff, cursors.get(shardId), batch);
+            List<TimerTask> rows;
+            try {
+                rows = history.loadTimersDueBy(shardId, cutoff, cursors.get(shardId), batch);
+            } catch (RuntimeException e) { // one unreadable shard must not hide the others
+                log.warn("timer rescan could not read shard_id={}: {}", shardId, e.toString());
+                continue;
+            }
             for (TimerTask row : rows) {
                 if (processor.scheduleIfAbsent(row)) {
                     scheduled++;
@@ -105,7 +111,7 @@ public class TimerRescanner {
                     rescanOnce();
                 } catch (InterruptedException e) {
                     return;
-                } catch (RuntimeException e) {
+                } catch (Throwable e) { // like runDue: an Error must not end the rescanner
                     log.warn("timer rescan failed: {}", e.toString());
                 }
             }

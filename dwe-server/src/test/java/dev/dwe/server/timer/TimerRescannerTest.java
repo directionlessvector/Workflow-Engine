@@ -163,4 +163,25 @@ class TimerRescannerTest extends DbTest {
             assertTrue(plan.toString().contains("ix_timer_fire"), "the query should use ix_timer_fire:\n" + plan);
         }
     }
+
+    @Test
+    void oneShardFailingDoesNotStopTheOthersFromBeingScanned() {
+        var failing = new java.util.concurrent.atomic.AtomicInteger();
+        var calls = new java.util.ArrayList<Integer>();
+        var history = new HistoryStore(dataSource) {
+            @Override
+            public java.util.List<TimerTask> loadTimersDueBy(int shardId, Instant cutoff, TimerTask after, int limit) {
+                calls.add(shardId);
+                if (shardId == 0) {
+                    failing.incrementAndGet();
+                    throw new IllegalStateException("shard 0 unreadable");
+                }
+                return java.util.List.of();
+            }
+        };
+        var rescanner = new TimerRescanner(history, processor, () -> new java.util.LinkedHashSet<>(java.util.List.of(0, 1, 2)), clock,
+                Duration.ZERO, Duration.ofSeconds(1), 10);
+        rescanner.rescanOnce();
+        assertTrue(calls.containsAll(java.util.List.of(0, 1, 2)), "shards 1 and 2 were scanned although 0 threw: " + calls);
+    }
 }

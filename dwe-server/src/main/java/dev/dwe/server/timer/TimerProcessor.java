@@ -54,7 +54,7 @@ public class TimerProcessor {
     }
 
     /** Everything in the heap or being fired. A timer is never in the heap twice (ADR-031). Guarded by {@code this}. */
-    private final java.util.Set<Key> known = new java.util.HashSet<>();
+    private final java.util.Map<Key, Entry> known = new java.util.HashMap<>();
 
     /** Call after the transaction that wrote the timer row has committed, never before. A timer already known is not added again. */
     public synchronized void schedule(TimerTask task) {
@@ -63,16 +63,26 @@ public class TimerProcessor {
 
     /** The rescan's schedule: adds the timer unless the heap holds it, it is being fired, or its shard was dropped. Returns whether it added. */
     public synchronized boolean scheduleIfAbsent(TimerTask task) {
-        if (dropped.contains(task.shardId()) || !known.add(Key.of(task))) {
+        if (dropped.contains(task.shardId()) || known.containsKey(Key.of(task))) {
             return false;
         }
-        heap.add(new Entry(task.fireAt(), task.taskId(), task));
+        add(task.fireAt(), task);
         notifyAll();
         return true;
     }
 
-    private synchronized void forget(TimerTask task) {
-        known.remove(Key.of(task));
+    private void add(Instant fireAt, TimerTask task) {
+        Entry e = new Entry(fireAt, task.taskId(), task);
+        known.put(Key.of(task), e);
+        heap.add(e);
+    }
+
+    /** Forgets {@code done} only if it is still the entry the key maps to: a shard dropped and reloaded meanwhile owns the key now. */
+    private synchronized void forget(Entry done) {
+        Key key = Key.of(done.task());
+        if (known.get(key) == done) { // identity, not equals: a reloaded identical row is a different entry
+            known.remove(key);
+        }
     }
 
     /** Drops everything in memory and loads {@code timers}. Used at startup. */
@@ -80,8 +90,8 @@ public class TimerProcessor {
         heap.clear();
         known.clear();
         timers.forEach(t -> {
-            if (known.add(Key.of(t))) {
-                heap.add(new Entry(t.fireAt(), t.taskId(), t));
+            if (!known.containsKey(Key.of(t))) {
+                add(t.fireAt(), t);
             }
         });
         notifyAll();
@@ -92,8 +102,8 @@ public class TimerProcessor {
         dropShard(shardId);
         dropped.remove(shardId);
         timers.forEach(t -> {
-            if (known.add(Key.of(t))) {
-                heap.add(new Entry(t.fireAt(), t.taskId(), t));
+            if (!known.containsKey(Key.of(t))) {
+                add(t.fireAt(), t);
             }
         });
         notifyAll();
@@ -103,7 +113,7 @@ public class TimerProcessor {
     public synchronized void dropShard(int shardId) {
         dropped.add(shardId);
         heap.removeIf(e -> e.task().shardId() == shardId);
-        known.removeIf(k -> k.shardId() == shardId);
+        known.keySet().removeIf(k -> k.shardId() == shardId);
     }
 
     /** The task ids held for one shard, in fire order. */
@@ -131,18 +141,20 @@ public class TimerProcessor {
             try {
                 handler.accept(due.task());
                 handled++;
-                forget(due.task());
+                forget(due);
             } catch (FencedException | ShardNotOwnedException lost) {
-                forget(due.task());
+                forget(due);
                 // another owner holds the shard, or this server gave it up: the timer is theirs now, retrying
                 // here would fire it a second time or loop forever (ADR-025)
                 LOG.log(System.Logger.Level.WARNING, "timer " + due.taskId() + " dropped, shard is not ours: " + lost.getMessage());
             } catch (Throwable e) { // an Error (a failed assertion, a linkage error) must not end the dispatcher either
                 LOG.log(System.Logger.Level.WARNING, "timer " + due.taskId() + " failed, retrying in " + retryDelay + ": " + e);
                 synchronized (this) {
-                    Instant retryAt = clock.instant().plus(retryDelay);
-                    known.add(Key.of(due.task()));
-                    heap.add(new Entry(retryAt, due.taskId(), due.task()));
+                    // retry only if this entry still owns its key: a shard dropped meanwhile is the next owner's, and one
+                    // reloaded meanwhile already has its entry in the heap
+                    if (known.get(Key.of(due.task())) == due) {
+                        add(clock.instant().plus(retryDelay), due.task());
+                    }
                 }
                 return handled; // do not spin on a failing timer within one pass
             }

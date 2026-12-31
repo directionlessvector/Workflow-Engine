@@ -420,7 +420,7 @@ public class HistoryStore { // not final: the sim decorates it to record committ
      * {@code cutoff} comes from the caller's clock, never the database's; a read, no fence, no write.
      */
     public List<TimerTask> loadTimersDueBy(int shardId, Instant cutoff, TimerTask after, int limit) {
-        Instant afterAt = after == null ? Instant.parse("-4712-01-01T00:00:00Z") : after.fireAt();
+        Instant afterAt = after == null ? Instant.EPOCH : after.fireAt();
         long afterId = after == null ? Long.MIN_VALUE : after.taskId();
         try (Connection c = dataSource.getConnection(); PreparedStatement ps = c.prepareStatement(TIMERS_DUE_SQL)) {
             ps.setInt(1, shardId);
