@@ -49,6 +49,10 @@ MUTATIONS = {
         ("        Set<Integer> owned = ownedShards.get();\n        cursors",
          "        if (true) {\n            return 0;\n        }\n        Set<Integer> owned = ownedShards.get();\n        cursors"),
     ], None, "timer rows whose in-memory schedule was lost are never found again (needs --faults COMMIT_EXC)"),
+    # Fault 6: a context captured before a takeover writes after it. With the compare gone the write commits under the old range id.
+    "fence-compare-removed": (S + "history/HistoryStore.java", [
+        ("if (current == null || current != shard.rangeId()) {", "if (current == null) {"),
+    ], None, "a write under an old range id commits after a takeover (needs --faults STALE_CONTEXT)"),
 }
 
 
