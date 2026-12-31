@@ -24,7 +24,7 @@ public final class Faults {
     private final List<Fired> fired = new ArrayList<>();
     private boolean commitArmed;
     private int commitSkip;
-    private final java.util.Map<String, java.util.Map<Long, java.util.Set<Integer>>> lost = new java.util.TreeMap<>();
+    private final java.util.Map<java.util.UUID, java.util.Map<Long, java.util.Set<Integer>>> lost = new java.util.TreeMap<>();
 
     public static Set<String> parse(String spec) {
         if (spec == null || spec.isBlank() || spec.equals("none")) {
@@ -60,7 +60,7 @@ public final class Faults {
     }
 
     /** Called by the DataSource right after a store write's commit succeeded. */
-    synchronized void afterStoreCommit(String what, String workflowId, dev.dwe.sim.check.WriteLog.ActivityStart started) throws InjectedFault {
+    synchronized void afterStoreCommit(String what, java.util.UUID runId, dev.dwe.sim.check.WriteLog.ActivityStart started) throws InjectedFault {
         if (commitArmed && commitSkip > 0) {
             commitSkip--;
         } else if (commitArmed) {
@@ -68,7 +68,7 @@ public final class Faults {
             record(COMMIT_EXC, "exception after the commit of " + what
                     + (started == null ? "" : " (attempt " + started.attempt() + " of activity " + started.scheduledEventId() + " lost)"));
             if (started != null) { // the commit that started an activity attempt: the worker never learns of it, the attempt is lost
-                recordLostAttempt(workflowId, started.scheduledEventId(), started.attempt());
+                recordLostAttempt(runId, started.scheduledEventId(), started.attempt());
             }
             throw new InjectedFault("injected: connection lost after commit of " + what);
         }
@@ -79,9 +79,9 @@ public final class Faults {
         return new dev.dwe.sim.check.LostAttempts(lost);
     }
 
-    /** A fault cost {@code attempt} of the activity {@code scheduledEventId} of {@code workflowId}: the engine started it, the worker never answered. */
-    public synchronized void recordLostAttempt(String workflowId, long scheduledEventId, int attempt) {
-        lost.computeIfAbsent(workflowId, k -> new java.util.TreeMap<>()).computeIfAbsent(scheduledEventId, k -> new java.util.TreeSet<>()).add(attempt);
+    /** A fault cost {@code attempt} of the activity {@code scheduledEventId} of run {@code runId}: the engine started it, the worker never answered. */
+    public synchronized void recordLostAttempt(java.util.UUID runId, long scheduledEventId, int attempt) {
+        lost.computeIfAbsent(runId, k -> new java.util.TreeMap<>()).computeIfAbsent(scheduledEventId, k -> new java.util.TreeSet<>()).add(attempt);
     }
 
     public synchronized void clear() {

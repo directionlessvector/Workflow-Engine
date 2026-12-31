@@ -76,6 +76,47 @@ class FaultInjectionTest {
         assertThat(lost).as("activity attempts lost to a commit exception (each one shifted an activity's end exactly)").isGreaterThan(0);
     }
 
+    // ------------------------------------------------------------------ 3. worker kill at every crash point
+
+    @Test
+    void workerKillAtEveryCrashPointStillCompletes() {
+        java.util.Map<String, Integer> byPoint = new java.util.TreeMap<>();
+        for (long seed = 1; seed <= 8; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.WORKER_KILL);
+            assertThat(v.violations()).as("seed %d", seed).isEmpty();
+            assertThat(v.quiescent()).as("seed %d", seed).isTrue();
+            v.trace().stream().filter(l -> l.contains("FAULT_WORKER_KILL")).forEach(l -> {
+                for (String point : Driver.CRASH_POINTS) {
+                    if (l.contains(point)) {
+                        byPoint.merge(point, 1, Integer::sum);
+                    }
+                }
+            });
+        }
+        assertThat(byPoint.keySet()).as("every crash point was hit in the trace: " + byPoint).containsExactlyInAnyOrderElementsOf(Driver.CRASH_POINTS);
+    }
+
+    @Test
+    void aKilledWorkerThatHeldAnActivityCostsExactlyThatAttempt() {
+        // ACT_BEFORE_EFFECT / ACT_AFTER_EFFECT lose the polled attempt; the run still ends where the recomputed plan says (O1 is exact)
+        int lostByKill = 0;
+        for (long seed = 1; seed <= 8; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.WORKER_KILL);
+            lostByKill += (int) v.trace().stream().filter(l -> l.contains("FAULT_WORKER_KILL") && java.util.regex.Pattern.compile("attempts lost=[1-9]").matcher(l).find()).count();
+            assertThat(v.violations()).as("seed %d", seed).isEmpty();
+        }
+        assertThat(lostByKill).as("kills that dropped a live activity attempt").isGreaterThan(0);
+    }
+
+    @Test
+    void theSameSeedKillsTheSameWorkerAtTheSamePointWithTheSameFingerprint() {
+        var a = run(3, 60, 2, 3, Faults.WORKER_KILL);
+        var b = run(3, 60, 2, 3, Faults.WORKER_KILL);
+        assertThat(a.trace()).anyMatch(l -> l.contains("FAULT_WORKER_KILL"));
+        assertThat(b.traceHash()).isEqualTo(a.traceHash());
+        assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
+    }
+
     // ------------------------------------------------------------------ 2. commit, then an exception
 
     private static final dev.dwe.sdk.internal.WorkflowDefinition DEFINITION =

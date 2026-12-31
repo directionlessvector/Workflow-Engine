@@ -419,7 +419,7 @@ public final class Invariants {
                 v.add(new Violation("O1", "?", runId, "no run in the database; planned " + planned));
                 return;
             }
-            Map<Integer, java.util.Set<Integer>> lostByStep = lostByStep(row.workflowId(), s.eventsOf(runId), lost);
+            Map<Integer, java.util.Set<Integer>> lostByStep = lostByStep(runId, s.eventsOf(runId), lost);
             Expected want = lostByStep.isEmpty() ? planned : planned.underLosses(lostByStep);
             Event terminal = s.eventsOf(runId).stream().filter(Event::isTerminal).findFirst().orElse(null);
             if (terminal == null) {
@@ -492,9 +492,9 @@ public final class Invariants {
         return v;
     }
 
-    /** The recorded losses of one workflow, keyed by plan step (history is read only to turn a scheduled event id into its step). */
-    private static Map<Integer, java.util.Set<Integer>> lostByStep(String workflowId, List<Event> events, LostAttempts lost) {
-        Map<Long, java.util.Set<Integer>> bySid = lost.of(workflowId);
+    /** The recorded losses of one run, keyed by plan step (history is read only to turn a scheduled event id into its step). */
+    private static Map<Integer, java.util.Set<Integer>> lostByStep(UUID runId, List<Event> events, LostAttempts lost) {
+        Map<Long, java.util.Set<Integer>> bySid = lost.of(runId);
         Map<Integer, java.util.Set<Integer>> out = new java.util.TreeMap<>();
         if (bySid.isEmpty()) {
             return out;

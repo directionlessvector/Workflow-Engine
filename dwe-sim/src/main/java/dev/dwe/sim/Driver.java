@@ -259,6 +259,37 @@ public final class Driver {
 
     private TransferTask dupArmed;
 
+    /** Where a worker process can die (fault 3). A kill drops everything that process holds. */
+    static final List<String> CRASH_POINTS = List.of("WT_AFTER_POLL", "WT_AFTER_ANSWER", "ACT_BEFORE_EFFECT", "ACT_AFTER_EFFECT", "ACT_AFTER_REPORT");
+
+    private String killArmed; // a crash point, or null
+
+    /**
+     * The worker process dies at {@code point}: everything it holds is gone (workflow tasks polled and not answered, activity
+     * attempts polled and not answered, repeat answers not yet sent). Each dropped activity attempt the engine still has in
+     * flight is lost to the worker: it ends by START_TO_CLOSE and counts, so it is recorded for O1. A held LATE attempt was
+     * going to miss its deadline anyway and is not recorded. {@code polled} is the attempt being polled when the worker dies, if any.
+     */
+    private void killWorker(String point, String where, TaskToken polled) {
+        int lost = 0;
+        for (ActHandle h : activityTasks) {
+            if (h.behavior() != Plan.Behavior.LATE) {
+                cluster.faults().recordLostAttempt(h.token().runId(), h.token().scheduledEventId(), h.token().attempt());
+                lost++;
+            }
+        }
+        if (polled != null) {
+            cluster.faults().recordLostAttempt(polled.runId(), polled.scheduledEventId(), polled.attempt());
+            lost++;
+        }
+        String dropped = workflowTasks.size() + " workflow task(s), " + activityTasks.size() + " activity task(s), " + repeatAnswers.size() + " repeat answer(s)";
+        workflowTasks.clear();
+        activityTasks.clear();
+        repeatAnswers.clear();
+        killArmed = null;
+        cluster.faults().record(Faults.WORKER_KILL, point + " at " + where + "; dropped " + dropped + "; attempts lost=" + lost);
+    }
+
     /** Picks, from the seed, one of the enabled faults and injects it now (or says it was not applicable). */
     private void faultStep() {
         List<String> kinds = Faults.ALL.stream().filter(options.faults()::contains).toList();
@@ -271,6 +302,15 @@ public final class Driver {
             case Faults.COMMIT_EXC -> {
                 cluster.faults().armCommitException();
                 log("FAULT_ARMED", Faults.COMMIT_EXC + " the next store write will commit and then throw");
+            }
+            case Faults.WORKER_KILL -> {
+                String point = CRASH_POINTS.get(rnd.nextInt(CRASH_POINTS.size()));
+                if (killArmed != null) {
+                    log("FAULT_NA", Faults.WORKER_KILL + " one is already armed at " + killArmed);
+                } else {
+                    killArmed = point;
+                    log("FAULT_ARMED", Faults.WORKER_KILL + " the worker dies at " + point);
+                }
             }
             default -> log("FAULT_SKIPPED", kind + " is not implemented yet");
         }
@@ -354,6 +394,11 @@ public final class Driver {
         PollWorkflowTaskResponse task = polled.get();
         TaskToken token = task.taskToken();
         redeliverIfArmed(server, token, TransferTask.WORKFLOW);
+        if ("WT_AFTER_POLL".equals(killArmed)) {
+            killWorker("WT_AFTER_POLL", describe(token), null);
+            log("POLL_WT", "-> " + describe(token) + " worker died holding it");
+            return;
+        }
         try {
             List<Command> commands = WorkflowReplayer.replay(definition, token.runId(), task.history());
             boolean slow = rnd.nextInt(100) < SLOW_WORKER_PERCENT;
@@ -378,6 +423,9 @@ public final class Driver {
             cluster.ownerOf(h.token().workflowId()).workflows()
                     .completeWorkflowTask(new RespondWorkflowTaskCompletedRequest(h.token(), h.commands()));
             log("ANSWER_WT", describe(h.token()) + " accepted");
+            if ("WT_AFTER_ANSWER".equals(killArmed)) {
+                killWorker("WT_AFTER_ANSWER", describe(h.token()), null);
+            }
         } catch (RuntimeException e) {
             refused("workflow-task", h.token(), e, "ANSWER_WT");
         }
@@ -396,7 +444,17 @@ public final class Driver {
         Plan plan = plans.get(token.runId());
         int index = task.input().asInt();
         Plan.Behavior behavior = plan == null ? Plan.Behavior.OK : plan.behavior(index, task.attempt());
+        if ("ACT_BEFORE_EFFECT".equals(killArmed)) {
+            killWorker("ACT_BEFORE_EFFECT", describe(token) + " attempt=" + task.attempt(), token);
+            log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " worker died before the effect");
+            return;
+        }
         downstream.effect(task.idempotencyKey(), token, task.attempt()); // the worker runs the attempt, whatever it then reports
+        if ("ACT_AFTER_EFFECT".equals(killArmed)) {
+            killWorker("ACT_AFTER_EFFECT", describe(token) + " attempt=" + task.attempt(), token);
+            log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " worker died after the effect, before reporting");
+            return;
+        }
         if (behavior == Plan.Behavior.HANG) {
             log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " HANG (never answered)");
             return;
@@ -449,6 +507,9 @@ public final class Driver {
             log("ANSWER_ACT", describe(h.token()) + " " + h.behavior() + " accepted");
             if (h.behavior() == Plan.Behavior.DUPLICATE) {
                 repeatAnswers.add(new RepeatAnswer(h.token(), h.index(), steps + 1 + rnd.nextInt(40)));
+            }
+            if ("ACT_AFTER_REPORT".equals(killArmed)) {
+                killWorker("ACT_AFTER_REPORT", describe(h.token()), null);
             }
         } catch (RuntimeException e) {
             refused("activity", h.token(), e, "ANSWER_ACT");
