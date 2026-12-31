@@ -3,6 +3,7 @@ package dev.dwe.sim.check;
 import static dev.dwe.sim.check.InvariantCheckersTest.COMPLETED;
 import static dev.dwe.sim.check.InvariantCheckersTest.FAILED;
 import static dev.dwe.sim.check.InvariantCheckersTest.RUN;
+import static dev.dwe.sim.check.InvariantCheckersTest.RUNNING;
 import static dev.dwe.sim.check.InvariantCheckersTest.completed;
 import static dev.dwe.sim.check.InvariantCheckersTest.failed;
 import static dev.dwe.sim.check.InvariantCheckersTest.one;
@@ -139,73 +140,120 @@ class OutcomeAttemptsTest {
         assertThat(e.activities()).containsExactly(new ActivityRun(0, 2));
     }
 
-    // ------------------------------------------------------------------ under faults (S2b, ADR-031 finding)
-    // A commit that is followed by an exception loses a response the engine had already acted on: a polled activity
-    // is started but never run (it ends by START_TO_CLOSE and retries), so attempts shift and a workflow the plan
-    // completes can fail. Only for a workflow a fault hit, and only in that direction.
+    // ------------------------------------------------------------------ under faults (S2b)
+    // An attempt a fault made the worker lose (recorded by the fault layer, not read from history) is skipped when the plan
+    // is replayed: the activity ends on the first accepted attempt that was not lost, or is exhausted. The result is exact.
+    // Nothing is loosened for a workflow-task fault, for an activity no fault touched, or for another workflow.
 
-    private static final java.util.Set<String> HIT = java.util.Set.of("w");
+    private static final List<Boolean> OK3 = List.of(true, true, true);
 
-    @Test
-    void underAFaultMoreAttemptsThanPlannedAreAllowed() {
-        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
-        var plan = Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1))));
-        assertThat(Invariants.outcomes(s, plan, HIT)).isEmpty();
-        assertThat(rules(Invariants.outcomes(s, plan))).containsExactly("O1"); // the same history without a fault is a violation
+    private static Map<java.util.UUID, Expected> completes(String result, ActivityRun... runs) {
+        return Map.of(RUN, Expected.completed(result, List.of(runs)));
+    }
+
+    static Event.ActivityTaskTimedOut timedOut(long id, long scheduled) {
+        return new Event.ActivityTaskTimedOut(id, t(3), scheduled, dev.dwe.common.TimeoutType.START_TO_CLOSE);
     }
 
     @Test
-    void underAFaultFewerAttemptsThanPlannedAreStillReported() {
+    void aLostAttemptMovesTheEndByExactlyTheLostAttempt() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 2), done(4, 2, "r0"), completed(5, 4, "r0"));
+        var plan = completes("r0", new ActivityRun(0, 1, OK3));
+        assertThat(Invariants.outcomes(s, plan, LostAttempts.of("w", 2, 1))).isEmpty();
+        assertThat(rules(Invariants.outcomes(s, plan))).containsExactly("O1"); // the same history with no fault recorded is a violation
+    }
+
+    @Test
+    void moreAttemptsThanTheLossExplainsAreReported() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
+        var v = Invariants.outcomes(s, completes("r0", new ActivityRun(0, 1, OK3)), LostAttempts.of("w", 2, 1));
+        assertThat(rules(v)).containsExactly("O1");
+        assertThat(v.get(0).detail()).contains("activity 0").contains("ended on attempt 3").contains("planned attempt 2");
+    }
+
+    @Test
+    void fewerAttemptsThanThePlanReachesAreStillReported() {
         var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 1), done(4, 2, "r0"), completed(5, 4, "r0"));
-        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 2)))), HIT);
+        var v = Invariants.outcomes(s, completes("r0", new ActivityRun(0, 1, OK3)), LostAttempts.of("w", 2, 1));
         assertThat(rules(v)).containsExactly("O1");
-        assertThat(v.get(0).detail()).contains("attempt");
+        assertThat(v.get(0).detail()).contains("ended on attempt 1").contains("planned attempt 2");
     }
 
     @Test
-    void underAFaultAWorkflowThePlanCompletesMayFailAndItsLaterActivitiesNeedNotRun() {
-        var s = one(FAILED, started(1, 0), act(2, 0), ran(3, 2, 3), bad(4, 2), failed(5, 4));
-        var plan = Map.of(RUN, Expected.completed("r0,r1", List.of(new ActivityRun(0, 1), new ActivityRun(1, 1))));
-        assertThat(Invariants.outcomes(s, plan, HIT)).isEmpty();
-        assertThat(rules(Invariants.outcomes(s, plan))).contains("O1");
+    void aLossRecordedOnAnotherActivityOrWorkflowLoosensNothing() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), act(3, 1), ran(4, 2, 2), done(5, 2, "r0"), ran(6, 3, 1), done(7, 3, "r1"), completed(8, 4, "r0,r1"));
+        var plan = completes("r0,r1", new ActivityRun(0, 1, OK3), new ActivityRun(1, 1, OK3));
+        assertThat(rules(Invariants.outcomes(s, plan, LostAttempts.of("w", 99, 1)))).containsExactly("O1"); // a loss on an activity this run never scheduled: activity 0 ran twice, unexplained
+        assertThat(rules(Invariants.outcomes(s, plan, LostAttempts.of("other", 2, 1)))).containsExactly("O1");
     }
 
     @Test
-    void underAFaultAnActivityNeverScheduledIsStillReportedIfTheWorkflowCompleted() {
-        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 1), done(4, 2, "r0"), completed(5, 4, "r0,r1"));
-        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0,r1", List.of(new ActivityRun(0, 1), new ActivityRun(1, 1)))), HIT);
+    void aWorkflowTheLossExhaustedMayFailAndItsLaterActivitiesMustNotRun() {
+        var plan = completes("r0,r1", new ActivityRun(0, 1, List.of(true)), new ActivityRun(1, 1, List.of(true)));
+        var failedOnce = one(FAILED, started(1, 0), act(2, 0), ran(3, 2, 1), timedOut(4, 2), failed(5, 4));
+        assertThat(Invariants.outcomes(failedOnce, plan, LostAttempts.of("w", 2, 1))).isEmpty();
+        assertThat(rules(Invariants.outcomes(failedOnce, plan))).contains("O1"); // no fault recorded: a failure the plan does not predict
+        var wentOn = one(FAILED, started(1, 0), act(2, 0), ran(3, 2, 1), timedOut(4, 2), act(5, 1), failed(6, 4));
+        var v = Invariants.outcomes(wentOn, plan, LostAttempts.of("w", 2, 1));
         assertThat(rules(v)).containsExactly("O1");
-        assertThat(v.get(0).detail()).contains("activity 1").contains("never scheduled");
+        assertThat(v.get(0).detail()).contains("activity 1").contains("not in the plan");
     }
 
     @Test
-    void underAFaultAWrongResultIsStillReported() {
-        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 1), done(4, 2, "r0"), completed(5, 4, "WRONG"));
-        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1)))), HIT);
-        assertThat(rules(v)).containsExactly("O1");
-    }
-
-    @Test
-    void underAFaultAPlanThatFailsMustNotComplete() {
-        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
-        var v = Invariants.outcomes(s, Map.of(RUN, Expected.failed(List.of(new ActivityRun(0, 3)))), HIT);
+    void aFailureWhileAttemptsRemainedIsReported() {
+        var s = one(FAILED, started(1, 0), act(2, 0), ran(3, 2, 2), timedOut(4, 2), failed(5, 4));
+        var v = Invariants.outcomes(s, completes("r0", new ActivityRun(0, 1, OK3)), LostAttempts.of("w", 2, 1));
         assertThat(rules(v)).contains("O1");
+        assertThat(v.stream().map(Violation::detail).collect(java.util.stream.Collectors.joining("|"))).contains("FAILED");
     }
 
     @Test
-    void underAFaultAWorkflowThatIsStillRunningIsReported() {
-        var s = one(RUNNING_STATE, started(1, 0), act(2, 0), ran(3, 2, 1));
-        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1)))), HIT);
+    void aFailureThatDoesNotComeFromTheExhaustedActivityIsReported() {
+        // the only activity completed, yet the workflow failed: the loss cannot explain that
+        var s = one(FAILED, started(1, 0), act(2, 0), ran(3, 2, 1), done(4, 2, "r0"), failed(5, 4));
+        var v = Invariants.outcomes(s, completes("r0", new ActivityRun(0, 1, List.of(true))), LostAttempts.of("w", 2, 1));
+        assertThat(rules(v)).containsExactly("O1");
+        assertThat(v.get(0).detail()).contains("failure").contains("activity 0");
+    }
+
+    @Test
+    void aPlanThatFailsMustNotCompleteWhateverWasLost() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
+        var plan = Map.of(RUN, Expected.failed(List.of(new ActivityRun(0, 3, List.of(false, false, false)))));
+        assertThat(rules(Invariants.outcomes(s, plan, LostAttempts.of("w", 2, 1)))).contains("O1");
+    }
+
+    @Test
+    void aWrongResultIsStillReportedUnderALoss() {
+        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 2), done(4, 2, "r0"), completed(5, 4, "WRONG"));
+        var v = Invariants.outcomes(s, completes("r0", new ActivityRun(0, 1, OK3)), LostAttempts.of("w", 2, 1));
+        assertThat(rules(v)).containsExactly("O1");
+    }
+
+    @Test
+    void aWorkflowStillRunningIsReportedUnderALoss() {
+        var s = one(RUNNING, started(1, 0), act(2, 0));
+        var v = Invariants.outcomes(s, completes("r0", new ActivityRun(0, 1, OK3)), LostAttempts.of("w", 2, 1));
         assertThat(rules(v)).containsExactly("O1");
         assertThat(v.get(0).detail()).contains("RUNNING");
     }
 
     @Test
-    void aFaultOnAnotherWorkflowLoosensNothingHere() {
-        var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
-        var v = Invariants.outcomes(s, Map.of(RUN, Expected.completed("r0", List.of(new ActivityRun(0, 1)))), java.util.Set.of("other"));
-        assertThat(rules(v)).containsExactly("O1");
+    void theSeededPlanSaysWhichAttemptsItAccepts() {
+        var run = plan(act(3, Behavior.FAIL, Behavior.DUPLICATE, Behavior.OK)).expected().activities().get(0);
+        assertThat(run.accepts()).containsExactly(false, true, true);
+        var late = plan(act(3, Behavior.LATE, Behavior.HANG, Behavior.FAIL)).expected().activities().get(0);
+        assertThat(late.accepts()).containsExactly(false, false, false);
     }
 
-    private static final int RUNNING_STATE = 0;
+    @Test
+    void theRecomputedPlanSkipsLostAttemptsAndKeepsTheScript() {
+        // attempts: 1 fails, 2 would be accepted but is lost, 3 is accepted: ends on 3
+        var plan = Expected.completed("r0", List.of(new ActivityRun(0, 2, List.of(false, true, true))));
+        assertThat(plan.underLosses(Map.of(0, java.util.Set.of(2))).activities()).containsExactly(new ActivityRun(0, 3, List.of(false, true, true)));
+        // every accepting attempt lost: exhausted, and the plan now fails
+        var exhausted = plan.underLosses(Map.of(0, java.util.Set.of(2, 3)));
+        assertThat(exhausted.completes()).isFalse();
+        assertThat(exhausted.activities()).containsExactly(new ActivityRun(0, 3, List.of(false, true, true)));
+    }
 }

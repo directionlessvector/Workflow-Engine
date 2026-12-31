@@ -63,6 +63,19 @@ class FaultInjectionTest {
         assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
     }
 
+    @Test
+    void theSeedLosesActivityAttemptsToCommitExceptionsAndO1StillHoldsExactly() {
+        int lost = 0;
+        for (long seed = 1; seed <= 3; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.COMMIT_EXC);
+            assertThat(v.trace()).as("seed %d: the fault fired", seed).anyMatch(l -> l.contains("FAULT_COMMIT_EXC"));
+            assertThat(v.violations()).as("seed %d", seed).isEmpty();
+            assertThat(v.quiescent()).isTrue();
+            lost += (int) v.trace().stream().filter(l -> l.contains("FAULT_COMMIT_EXC") && l.contains(" lost)")).count();
+        }
+        assertThat(lost).as("activity attempts lost to a commit exception (each one shifted an activity's end exactly)").isGreaterThan(0);
+    }
+
     // ------------------------------------------------------------------ 2. commit, then an exception
 
     private static final dev.dwe.sdk.internal.WorkflowDefinition DEFINITION =

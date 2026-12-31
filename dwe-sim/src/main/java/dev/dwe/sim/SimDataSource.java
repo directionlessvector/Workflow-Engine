@@ -44,7 +44,7 @@ public final class SimDataSource implements DataSource, AutoCloseable {
                 if (method.getName().equals("commit") && method.getParameterCount() == 0) {
                     var written = log.committed();
                     if (written != null) {
-                        faults.afterStoreCommit(written.kind() + " " + written.workflowId(), written.workflowId());
+                        faults.afterStoreCommit(written.kind() + " " + written.workflowId(), written.workflowId(), log.activityStart());
                     }
                 }
                 return result;

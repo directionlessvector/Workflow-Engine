@@ -25,11 +25,11 @@ public final class Invariants {
     private Invariants() {}
 
     public static List<Violation> all(Snapshot s, Map<UUID, Expected> expected) {
-        return all(s, expected, java.util.Set.of());
+        return all(s, expected, LostAttempts.none());
     }
 
-    /** {@code hitByFaults}: workflows a commit-then-exception landed on; O1 holds them to a bound, not the exact plan. */
-    public static List<Violation> all(Snapshot s, Map<UUID, Expected> expected, java.util.Set<String> hitByFaults) {
+    /** {@code lost}: attempts a fault made the worker lose (recorded by the fault layer); O1 recomputes the plan for those activities. */
+    public static List<Violation> all(Snapshot s, Map<UUID, Expected> expected, LostAttempts lost) {
         List<Violation> v = new ArrayList<>();
         v.addAll(terminalOnce(s));
         v.addAll(terminalAtQuiescence(s));
@@ -37,7 +37,7 @@ public final class Invariants {
         v.addAll(noLostWorkflow(s));
         v.addAll(monotonicTime(s));
         v.addAll(singleLiveRun(s));
-        v.addAll(outcomes(s, expected, hitByFaults));
+        v.addAll(outcomes(s, expected, lost));
         return v;
     }
 
@@ -395,18 +395,17 @@ public final class Invariants {
 
     /** Each run ends in the status and result its seeded plan predicts, exactly. */
     public static List<Violation> outcomes(Snapshot s, Map<UUID, Expected> expected) {
-        return outcomes(s, expected, java.util.Set.of());
+        return outcomes(s, expected, LostAttempts.none());
     }
 
     /**
-     * As {@link #outcomes(Snapshot, Map)}, but for a workflow in {@code hitByFaults} (a commit-then-exception landed on it)
-     * the plan is a lower bound, in one direction only. A commit that is followed by an exception loses a response the
-     * engine had already acted on: a polled activity is started but never run, so it ends by START_TO_CLOSE and retries.
-     * That costs an attempt, shifts the per-attempt script, and can exhaust the policy. So such a workflow may use more
-     * attempts than planned and may fail where the plan completes (its later activities then never run). It may not use
-     * fewer attempts, complete a plan that fails, complete with another result, or stay open: those stay violations.
+     * As {@link #outcomes(Snapshot, Map)}, with the attempts a fault made the worker lose ({@code lost}). Only a fault that
+     * costs an activity attempt changes a prediction (the commit that starts an activity followed by an exception, a worker
+     * that dies or is cut off holding an attempt); a workflow-task fault changes nothing. The prediction for an activity is
+     * recomputed from its plan and its lost attempts, and is still exact: a surplus or missing attempt, or a failure the
+     * recomputed plan does not reach, is a violation.
      */
-    public static List<Violation> outcomes(Snapshot s, Map<UUID, Expected> expected, java.util.Set<String> hitByFaults) {
+    public static List<Violation> outcomes(Snapshot s, Map<UUID, Expected> expected, LostAttempts lost) {
         List<Violation> v = new ArrayList<>();
         Map<UUID, Snapshot.RunRow> byRun = s.runs().stream().collect(Collectors.toMap(Snapshot.RunRow::runId, r -> r));
         byRun.forEach((runId, row) -> {
@@ -414,13 +413,14 @@ public final class Invariants {
                 v.add(new Violation("O1", row.workflowId(), runId, "run exists but is not in the plan"));
             }
         });
-        expected.forEach((runId, want) -> {
+        expected.forEach((runId, planned) -> {
             Snapshot.RunRow row = byRun.get(runId);
-            boolean loose = row != null && hitByFaults.contains(row.workflowId());
             if (row == null) {
-                v.add(new Violation("O1", "?", runId, "no run in the database; planned " + want));
+                v.add(new Violation("O1", "?", runId, "no run in the database; planned " + planned));
                 return;
             }
+            Map<Integer, java.util.Set<Integer>> lostByStep = lostByStep(row.workflowId(), s.eventsOf(runId), lost);
+            Expected want = lostByStep.isEmpty() ? planned : planned.underLosses(lostByStep);
             Event terminal = s.eventsOf(runId).stream().filter(Event::isTerminal).findFirst().orElse(null);
             if (terminal == null) {
                 v.add(new Violation("O1", row.workflowId(), runId, "RUNNING with no terminal event; planned " + want));
@@ -431,14 +431,17 @@ public final class Invariants {
                     v.add(new Violation("O1", row.workflowId(), runId, "COMPLETED with \"" + got + "\"; planned " + want));
                 }
             } else if (terminal instanceof Event.WorkflowExecutionFailed failed) {
-                if (want.completes() && !loose) {
+                if (want.completes()) {
                     v.add(new Violation("O1", row.workflowId(), runId, "FAILED (" + failed.failure() + "); planned " + want));
                 }
             } else {
                 v.add(new Violation("O1", row.workflowId(), runId, terminal.getClass().getSimpleName() + "; planned " + want));
             }
             if (terminal != null) {
-                v.addAll(activityRuns(row.workflowId(), runId, s.eventsOf(runId), want, loose, terminal instanceof Event.WorkflowExecutionFailed));
+                v.addAll(activityRuns(row.workflowId(), runId, s.eventsOf(runId), want));
+                if (terminal instanceof Event.WorkflowExecutionFailed && !lostByStep.isEmpty()) {
+                    v.addAll(failureComesFromTheExhaustedActivity(row.workflowId(), runId, s.eventsOf(runId), want));
+                }
             }
         });
         return v;
@@ -451,7 +454,7 @@ public final class Invariants {
      */
     // Assumes the sim's plans: schedule-to-start is a day, so no activity ends without an ActivityTaskStarted. A plan with a short
     // schedule-to-start must treat "timed out SCHEDULE_TO_START, no Started" as a valid ending here.
-    private static List<Violation> activityRuns(String workflowId, UUID runId, List<Event> events, Expected want, boolean loose, boolean failed) {
+    private static List<Violation> activityRuns(String workflowId, UUID runId, List<Event> events, Expected want) {
         List<Violation> v = new ArrayList<>();
         Map<Long, Integer> stepOf = new java.util.HashMap<>(); // scheduled event id -> plan step
         Map<Integer, Integer> scheduledTimes = new java.util.TreeMap<>();
@@ -478,19 +481,61 @@ public final class Invariants {
             }
         });
         planned.forEach((step, attempts) -> {
-            boolean cutShort = loose && failed; // a fault made the workflow fail before this activity could run to its end
             if (!scheduledTimes.containsKey(step)) {
-                if (!cutShort) {
-                    v.add(new Violation("O1", workflowId, runId, "activity " + step + " was planned but never scheduled"));
-                }
+                v.add(new Violation("O1", workflowId, runId, "activity " + step + " was planned but never scheduled"));
             } else if (!attemptOf.containsKey(step)) {
-                if (!cutShort) {
-                    v.add(new Violation("O1", workflowId, runId, "activity " + step + " has no ActivityTaskStarted; planned to end on attempt " + attempts));
-                }
-            } else if (loose ? attemptOf.get(step) < attempts : !attemptOf.get(step).equals(attempts)) {
+                v.add(new Violation("O1", workflowId, runId, "activity " + step + " has no ActivityTaskStarted; planned to end on attempt " + attempts));
+            } else if (!attemptOf.get(step).equals(attempts)) {
                 v.add(new Violation("O1", workflowId, runId, "activity " + step + " ended on attempt " + attemptOf.get(step) + "; planned attempt " + attempts));
             }
         });
+        return v;
+    }
+
+    /** The recorded losses of one workflow, keyed by plan step (history is read only to turn a scheduled event id into its step). */
+    private static Map<Integer, java.util.Set<Integer>> lostByStep(String workflowId, List<Event> events, LostAttempts lost) {
+        Map<Long, java.util.Set<Integer>> bySid = lost.of(workflowId);
+        Map<Integer, java.util.Set<Integer>> out = new java.util.TreeMap<>();
+        if (bySid.isEmpty()) {
+            return out;
+        }
+        for (Event e : events) {
+            if (e instanceof Event.ActivityTaskScheduled a && bySid.containsKey(a.eventId())) {
+                out.computeIfAbsent(a.input() == null ? -1 : a.input().asInt(-1), k -> new java.util.TreeSet<>()).addAll(bySid.get(a.eventId()));
+            }
+        }
+        return out;
+    }
+
+    /** A workflow that fails where the undisturbed plan completes failed because an activity used up its attempts: the last planned activity ended in a failure or timeout and never completed, and the workflow's failure came after it. */
+    private static List<Violation> failureComesFromTheExhaustedActivity(String workflowId, UUID runId, List<Event> events, Expected want) {
+        List<Violation> v = new ArrayList<>();
+        if (want.activities().isEmpty()) {
+            return v;
+        }
+        int step = want.activities().get(want.activities().size() - 1).step();
+        Long sid = null;
+        for (Event e : events) {
+            if (e instanceof Event.ActivityTaskScheduled a && (a.input() == null ? -1 : a.input().asInt(-1)) == step) {
+                sid = a.eventId();
+            }
+        }
+        long failedAt = events.stream().filter(e -> e instanceof Event.WorkflowExecutionFailed).mapToLong(Event::eventId).findFirst().orElse(-1);
+        boolean ended = false;
+        boolean completed = false;
+        for (Event e : events) {
+            if (sid != null && e instanceof Event.ActivityTaskFailed f && f.scheduledEventId() == sid && f.eventId() < failedAt) {
+                ended = true;
+            } else if (sid != null && e instanceof Event.ActivityTaskTimedOut t && t.scheduledEventId() == sid && t.eventId() < failedAt) {
+                ended = true;
+            } else if (sid != null && e instanceof Event.ActivityTaskCompleted c && c.scheduledEventId() == sid) {
+                completed = true;
+            }
+        }
+        if (sid == null || completed || !ended) {
+            v.add(new Violation("O1", workflowId, runId, "workflow failure does not come from activity " + step
+                    + ": that activity " + (sid == null ? "was never scheduled" : completed ? "completed" : "has no failure or timeout before the workflow's failure")));
+        }
         return v;
     }
 }

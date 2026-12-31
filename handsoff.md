@@ -13,6 +13,11 @@ S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now check
 - **FINDING fixed** (ADR-031, `TimerRescanner`): a commit-then-exception no longer loses timers; seeded repro, 3 shapes x 30 seeds x 100 workflows clean; plant `timer-rescan-disabled` caught at seed 1. O1 is a one-directional bound for workflows a fault hit (see 07 entry 2026-12-31).
 - Not started: faults WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT (+ I5 plant with its seed), 30-seed fault run, review, matrix, full suite, plan "S2b as built".
 
+## S2b finish, part 1 (2026-12-31)
+- O1 under faults is exact, not a bound: the fault layer records each lost activity attempt (`Faults.recordLostAttempt`, `check/LostAttempts`; for COMMIT_EXC from the activity-starting commit's own `StateChange`), `Expected.underLosses` replays the plan skipping them; workflow-task faults change nothing.
+- Failure where the plan completes is allowed only if an activity exhausted its attempts, and then its failure must come from that activity and later ones never ran. `activity-row-skipped` still caught at seed 1 with COMMIT_EXC,DUP_TASK on. Driver counts injections by kind (`Verdict.injected`, `Main`).
+- Next: faults 3-6 one commit each, then the I5 plant, the 30-seed all-faults run, review, matrix, suite.
+
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.
 - `dwe-server` seams: `Ticker`, `IdSource`, `dwe.shard.background`; scan comparison `<=`.

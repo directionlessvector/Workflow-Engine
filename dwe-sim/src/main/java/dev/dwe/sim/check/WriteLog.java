@@ -15,7 +15,11 @@ public final class WriteLog {
     public record Write(long order, String kind, int shardId, long rangeId, String workflowId, UUID runId, long firstEventId, long lastEventId) {}
 
     private final List<Write> writes = new ArrayList<>();
+    /** The write in flight starts this attempt of this activity (a poll's commit). Kept beside the write, not in it. */
+    public record ActivityStart(long scheduledEventId, int attempt) {}
+
     private final ThreadLocal<Write> pending = new ThreadLocal<>();
+    private final ThreadLocal<ActivityStart> starting = new ThreadLocal<>();
     private long order;
 
     public void begin(String kind, int shardId, long rangeId, String workflowId, UUID runId, long firstEventId, long lastEventId) {
@@ -25,6 +29,7 @@ public final class WriteLog {
     /** The store call is over, whatever its outcome. */
     public void end() {
         pending.remove();
+        starting.remove();
     }
 
     /** The connection's commit just succeeded: the pending write, if any, is now durable. Returns it, or null if no store write was pending. */
@@ -37,6 +42,16 @@ public final class WriteLog {
         writes.add(logged);
         pending.remove();
         return logged;
+    }
+
+    /** The write now in flight starts an activity attempt. */
+    public void noteActivityStart(long scheduledEventId, int attempt) {
+        starting.set(new ActivityStart(scheduledEventId, attempt));
+    }
+
+    /** The activity attempt the write that just committed started, or null. */
+    public ActivityStart activityStart() {
+        return starting.get();
     }
 
     public synchronized List<Write> writes() {

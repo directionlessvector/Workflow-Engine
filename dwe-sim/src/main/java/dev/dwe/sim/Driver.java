@@ -81,7 +81,8 @@ public final class Driver {
 
     public record Verdict(long seed, int workflows, String fingerprint, String traceHash, List<Violation> violations,
             Map<String, Integer> ops, Map<String, Integer> rejected, int steps, int runs, int completed, int failed,
-            boolean quiescent, long millis, Map<String, Long> opMillis, List<String> trace, List<String> traceTail, int effects, int redeliveries) {}
+            boolean quiescent, long millis, Map<String, Long> opMillis, List<String> trace, List<String> traceTail, int effects, int redeliveries,
+            Map<String, Integer> injected) {}
 
     /** A slow worker answers only after the task's timeout, so its answer is late: refused as stale, or applied to a task already redelivered. */
     private record WtHandle(TaskToken token, List<Command> commands, java.time.Instant deadline, boolean slow) {}
@@ -125,6 +126,7 @@ public final class Driver {
     private final Map<String, Long> opNanos = new TreeMap<>();
     private String lastOp = "";
     private String attempting = "";
+    private final Map<String, Integer> injected = new java.util.TreeMap<>(); // faults that fired, by kind
     private int started;
     private int duplicates;
     private int steps;
@@ -171,7 +173,7 @@ public final class Driver {
         Snapshot snapshot = Snapshot.load(cluster.dataSource());
         List<Violation> all = new ArrayList<>(violations);
         all.addAll(sampled.values());
-        all.addAll(Invariants.all(snapshot, expected, cluster.faults().hitWorkflows()));
+        all.addAll(Invariants.all(snapshot, expected, cluster.faults().lostAttempts()));
         all.addAll(Invariants.effectOncePerKey(snapshot, downstream.calls()));
         all.addAll(Invariants.fencingSound(cluster.writeLog().writes()));
         if (options.rules() != null) {
@@ -189,7 +191,7 @@ public final class Driver {
         String fingerprint = Fingerprint.of(cluster.dataSource());
         return new Verdict(options.seed(), options.workflows(), fingerprint, HexFormat.of().formatHex(traceDigest.digest()),
                 dedupe(all), ops, rejected, steps, expected.size(), completed, failed, quiescent, (System.nanoTime() - begin) / 1_000_000, opMillis(),
-                options.keepTrace() ? trace : List.of(), List.copyOf(tail), downstream.calls().size(), downstream.redeliveries());
+                options.keepTrace() ? trace : List.of(), List.copyOf(tail), downstream.calls().size(), downstream.redeliveries(), new java.util.TreeMap<>(injected));
     }
 
     /** The same I7 violation sampled many times is one finding. */
@@ -277,6 +279,7 @@ public final class Driver {
     /** Copies the fault list the engine seams recorded into the trace, in order. */
     private void flushFaults() {
         for (Faults.Fired f : cluster.faults().drain()) {
+            injected.merge(f.kind(), 1, Integer::sum);
             log("FAULT_" + f.kind(), f.detail());
         }
     }

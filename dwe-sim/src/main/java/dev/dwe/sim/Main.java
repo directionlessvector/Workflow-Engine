@@ -28,6 +28,7 @@ public final class Main {
         java.util.Set<String> faults = Faults.parse(a.get("faults"));
         boolean stopAtFirst = Boolean.parseBoolean(a.getOrDefault("stop-at-first", "false"));
 
+        java.util.Map<String, Integer> totalInjected = new java.util.TreeMap<>();
         int failures = 0;
         long totalMillis = 0;
         long totalWorkflows = 0;
@@ -54,6 +55,10 @@ public final class Main {
                 if (Boolean.parseBoolean(a.getOrDefault("profile", "false"))) {
                     System.out.println("  downstream: " + v.effects() + " calls, " + v.redeliveries() + " redeliveries (same key again)");
                 }
+                v.injected().forEach((k, n) -> totalInjected.merge(k, n, Integer::sum));
+                if (!v.injected().isEmpty()) {
+                    System.out.println("  injected=" + v.injected());
+                }
                 if (Boolean.parseBoolean(a.getOrDefault("trace", "false"))) {
                     v.trace().forEach(l -> System.out.println("  T " + l));
                 }
@@ -77,7 +82,11 @@ public final class Main {
         System.out.printf("%d seed(s), %d failed; %d runs in %d ms = %.1f ms/run, %.1f steps/run%n", to - from + 1, failures,
                 totalWorkflows, totalMillis, totalWorkflows == 0 ? 0 : (double) totalMillis / totalWorkflows,
                 totalWorkflows == 0 ? 0 : (double) totalSteps / totalWorkflows);
+        if (!faults.isEmpty()) {
+            System.out.println("injected in total: " + totalInjected + (faults.stream().allMatch(f -> totalInjected.containsKey(f)) ? "" : "  MISSING KIND: a fault that never fired is a harness failure"));
+        }
         System.out.println(Arrays.toString(rules == null ? new String[] {"all rules"} : rules));
-        System.exit(failures == 0 ? 0 : 1);
+        boolean missingKind = !faults.isEmpty() && !totalInjected.keySet().containsAll(faults);
+        System.exit(failures == 0 && !missingKind ? 0 : 1);
     }
 }

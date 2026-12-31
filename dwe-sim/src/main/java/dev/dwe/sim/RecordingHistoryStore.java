@@ -51,6 +51,9 @@ public class RecordingHistoryStore extends HistoryStore {
     @Override
     public ChangeResult change(ShardContext shard, StateChange change) {
         log.begin("change", shard.shardId(), shard.rangeId(), change.workflowId(), change.runId(), -1, -1);
+        change.extras().transitions().stream()
+                .filter(t -> t.toState() == dev.dwe.server.history.ActivityRow.STARTED && t.fromState() != dev.dwe.server.history.ActivityRow.STARTED)
+                .forEach(t -> log.noteActivityStart(t.scheduledEventId(), t.toAttempt()));
         try {
             return super.change(shard, change);
         } finally {

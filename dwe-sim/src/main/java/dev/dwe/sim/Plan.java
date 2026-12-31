@@ -66,11 +66,16 @@ public record Plan(List<Step> steps) {
                     firstOk = a;
                 }
             }
+            List<Boolean> accepts = new ArrayList<>();
+            for (int k = 1; k <= s.maxAttempts(); k++) {
+                Behavior b = behavior(i, k);
+                accepts.add(b == Behavior.OK || b == Behavior.DUPLICATE);
+            }
             if (firstOk < 0) {
-                ran.add(new Expected.ActivityRun(i, s.maxAttempts()));
+                ran.add(new Expected.ActivityRun(i, s.maxAttempts(), accepts));
                 return Expected.failed(ran); // every attempt fails, hangs or answers late: the policy is exhausted, and nothing after runs
             }
-            ran.add(new Expected.ActivityRun(i, firstOk + 1));
+            ran.add(new Expected.ActivityRun(i, firstOk + 1, accepts));
             results.add("r" + i);
         }
         return Expected.completed(String.join(",", results), ran);
