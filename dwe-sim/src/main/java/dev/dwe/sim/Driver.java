@@ -792,7 +792,7 @@ public final class Driver {
         } catch (RuntimeException e) {
             if (InjectedFault.in(e)) { // committed, response lost: the start was accepted, as in START
                 UUID run = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).queryForObject(
-                        "SELECT run_id FROM workflow_executions WHERE workflow_id = ? AND state = 0", UUID.class, id);
+                        "SELECT run_id FROM workflow_executions WHERE workflow_id = ? AND state = 0 ORDER BY run_id DESC LIMIT 1", UUID.class, id); // two RUNNING rows exist only when I7 is already broken
                 if (running) { // a refusal commits nothing, so a commit that then threw means the engine accepted it
                     violations.add(new Violation("I7", id, run, "a second start of a RUNNING workflow id was accepted"));
                 } else {
