@@ -455,7 +455,7 @@ public final class Driver {
         } catch (RuntimeException e) {
             if (InjectedFault.in(e)) { // committed, response lost: find the run it made, as a client retrying with the id would
                 UUID run = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource()).queryForObject(
-                        "SELECT run_id FROM workflow_executions WHERE workflow_id = ? AND state = 0", UUID.class, id);
+                        "SELECT run_id FROM workflow_executions WHERE workflow_id = ? AND state = 0 ORDER BY run_id DESC LIMIT 1", UUID.class, id); // two RUNNING rows exist only when I7 is already broken
                 plans.put(run, plan);
                 expected.put(run, plan.expected());
                 log("START", id + " committed, then threw; run=" + run);
