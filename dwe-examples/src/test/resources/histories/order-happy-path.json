@@ -1,0 +1,146 @@
+{
+  "name" : "order-happy-path",
+  "what" : "charge, then reserve, then complete",
+  "workflowClass" : "dev.dwe.examples.order.OrderWorkflowImpl",
+  "workflowType" : "placeOrder",
+  "input" : "{\"orderId\":\"o-1\",\"amountCents\":4200}",
+  "ends" : "WorkflowExecutionCompleted",
+  "history" : [ {
+    "type" : "WorkflowExecutionStarted",
+    "eventId" : 1,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "workflowType" : "placeOrder",
+    "taskQueue" : "fixtures",
+    "input" : {
+      "orderId" : "o-1",
+      "amountCents" : 4200
+    }
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 2,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 3,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 4,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2
+  }, {
+    "type" : "ActivityTaskScheduled",
+    "eventId" : 5,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "activityType" : "charge",
+    "input" : {
+      "orderId" : "o-1",
+      "amountCents" : 4200
+    },
+    "retryPolicy" : {
+      "initialInterval" : "PT1S",
+      "backoffCoefficient" : 2.0,
+      "maximumInterval" : "PT30S",
+      "maximumAttempts" : 3
+    },
+    "timeouts" : {
+      "scheduleToStart" : "PT30S",
+      "startToClose" : "PT1M"
+    },
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "ActivityTaskStarted",
+    "eventId" : 6,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 5,
+    "attempt" : 1,
+    "workerId" : "recorder"
+  }, {
+    "type" : "ActivityTaskCompleted",
+    "eventId" : 7,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 5,
+    "result" : {
+      "chargeId" : "ch-3cc9fb6c"
+    }
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 8,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 9,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 8,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 10,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 8
+  }, {
+    "type" : "ActivityTaskScheduled",
+    "eventId" : 11,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "activityType" : "reserve",
+    "input" : {
+      "orderId" : "o-1",
+      "amountCents" : 4200
+    },
+    "retryPolicy" : {
+      "initialInterval" : "PT1S",
+      "backoffCoefficient" : 2.0,
+      "maximumInterval" : "PT30S",
+      "maximumAttempts" : 3
+    },
+    "timeouts" : {
+      "scheduleToStart" : "PT30S",
+      "startToClose" : "PT1M"
+    },
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "ActivityTaskStarted",
+    "eventId" : 12,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 11,
+    "attempt" : 1,
+    "workerId" : "recorder"
+  }, {
+    "type" : "ActivityTaskCompleted",
+    "eventId" : 13,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 11,
+    "result" : {
+      "reservationId" : "rs-3cc9fb6c"
+    }
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 14,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 15,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 14,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 16,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 14
+  }, {
+    "type" : "WorkflowExecutionCompleted",
+    "eventId" : 17,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "result" : {
+      "orderId" : "o-1",
+      "chargeId" : "ch-3cc9fb6c",
+      "reservationId" : "rs-3cc9fb6c"
+    }
+  } ]
+}

@@ -1,0 +1,67 @@
+{
+  "name" : "sleep",
+  "what" : "a user timer",
+  "workflowClass" : "dev.dwe.examples.scenario.ScenarioWorkflowImpl",
+  "workflowType" : "scenario",
+  "input" : "{\"name\":\"sleep\",\"seconds\":5}",
+  "ends" : "WorkflowExecutionCompleted",
+  "history" : [ {
+    "type" : "WorkflowExecutionStarted",
+    "eventId" : 1,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "workflowType" : "scenario",
+    "taskQueue" : "fixtures",
+    "input" : {
+      "name" : "sleep",
+      "seconds" : 5
+    }
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 2,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 3,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 4,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2
+  }, {
+    "type" : "TimerStarted",
+    "eventId" : 5,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "timerId" : "t0",
+    "fireAfter" : "PT5S"
+  }, {
+    "type" : "TimerFired",
+    "eventId" : 6,
+    "eventTime" : "2026-01-01T00:00:05Z",
+    "timerId" : "t0"
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 7,
+    "eventTime" : "2026-01-01T00:00:05Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 8,
+    "eventTime" : "2026-01-01T00:00:05Z",
+    "scheduledEventId" : 7,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 9,
+    "eventTime" : "2026-01-01T00:00:05Z",
+    "scheduledEventId" : 7
+  }, {
+    "type" : "WorkflowExecutionCompleted",
+    "eventId" : 10,
+    "eventTime" : "2026-01-01T00:00:05Z",
+    "result" : "slept"
+  } ]
+}

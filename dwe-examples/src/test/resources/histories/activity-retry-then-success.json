@@ -1,0 +1,88 @@
+{
+  "name" : "activity-retry-then-success",
+  "what" : "an activity fails twice, its retry timers fire, the third attempt succeeds",
+  "workflowClass" : "dev.dwe.examples.scenario.ScenarioWorkflowImpl",
+  "workflowType" : "scenario",
+  "input" : "{\"name\":\"keyed\",\"seconds\":0}",
+  "ends" : "WorkflowExecutionCompleted",
+  "history" : [ {
+    "type" : "WorkflowExecutionStarted",
+    "eventId" : 1,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "workflowType" : "scenario",
+    "taskQueue" : "fixtures",
+    "input" : {
+      "name" : "keyed",
+      "seconds" : 0
+    }
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 2,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 3,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 4,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2
+  }, {
+    "type" : "ActivityTaskScheduled",
+    "eventId" : 5,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "activityType" : "keyed",
+    "input" : {
+      "label" : "keyed"
+    },
+    "retryPolicy" : {
+      "initialInterval" : "PT0.2S",
+      "backoffCoefficient" : 2.0,
+      "maximumInterval" : "PT30S",
+      "maximumAttempts" : 5
+    },
+    "timeouts" : {
+      "scheduleToStart" : "PT1M",
+      "startToClose" : "PT30S"
+    },
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "ActivityTaskStarted",
+    "eventId" : 6,
+    "eventTime" : "2026-01-01T00:00:02Z",
+    "scheduledEventId" : 5,
+    "attempt" : 3,
+    "workerId" : "recorder"
+  }, {
+    "type" : "ActivityTaskCompleted",
+    "eventId" : 7,
+    "eventTime" : "2026-01-01T00:00:02Z",
+    "scheduledEventId" : 5,
+    "result" : "86ccf259-92ba-c608-36c0-e43d3827389c:5"
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 8,
+    "eventTime" : "2026-01-01T00:00:02Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 9,
+    "eventTime" : "2026-01-01T00:00:02Z",
+    "scheduledEventId" : 8,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 10,
+    "eventTime" : "2026-01-01T00:00:02Z",
+    "scheduledEventId" : 8
+  }, {
+    "type" : "WorkflowExecutionCompleted",
+    "eventId" : 11,
+    "eventTime" : "2026-01-01T00:00:02Z",
+    "result" : "86ccf259-92ba-c608-36c0-e43d3827389c:5"
+  } ]
+}

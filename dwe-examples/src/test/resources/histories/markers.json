@@ -1,0 +1,94 @@
+{
+  "name" : "markers",
+  "what" : "Workflow.now, randomUUID, newRandom and sideEffect (a marker), then an activity",
+  "workflowClass" : "dev.dwe.examples.scenario.ScenarioWorkflowImpl",
+  "workflowType" : "scenario",
+  "input" : "{\"name\":\"markers\",\"seconds\":0}",
+  "ends" : "WorkflowExecutionCompleted",
+  "history" : [ {
+    "type" : "WorkflowExecutionStarted",
+    "eventId" : 1,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "workflowType" : "scenario",
+    "taskQueue" : "fixtures",
+    "input" : {
+      "name" : "markers",
+      "seconds" : 0
+    }
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 2,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 3,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 4,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 2
+  }, {
+    "type" : "MarkerRecorded",
+    "eventId" : 5,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "markerName" : "SideEffect",
+    "details" : "config-v1"
+  }, {
+    "type" : "ActivityTaskScheduled",
+    "eventId" : 6,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "activityType" : "ping",
+    "input" : {
+      "label" : "config-v1"
+    },
+    "retryPolicy" : {
+      "initialInterval" : "PT0.2S",
+      "backoffCoefficient" : 2.0,
+      "maximumInterval" : "PT30S",
+      "maximumAttempts" : 3
+    },
+    "timeouts" : {
+      "scheduleToStart" : "PT1M",
+      "startToClose" : "PT30S"
+    },
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "ActivityTaskStarted",
+    "eventId" : 7,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 6,
+    "attempt" : 1,
+    "workerId" : "recorder"
+  }, {
+    "type" : "ActivityTaskCompleted",
+    "eventId" : 8,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 6,
+    "result" : "ping"
+  }, {
+    "type" : "WorkflowTaskScheduled",
+    "eventId" : 9,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "taskQueue" : "fixtures"
+  }, {
+    "type" : "WorkflowTaskStarted",
+    "eventId" : 10,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 9,
+    "workerId" : "recorder"
+  }, {
+    "type" : "WorkflowTaskCompleted",
+    "eventId" : 11,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "scheduledEventId" : 9
+  }, {
+    "type" : "WorkflowExecutionCompleted",
+    "eventId" : 12,
+    "eventTime" : "2026-01-01T00:00:00Z",
+    "result" : "ping:1767225600:f107ff1d-1027-360e-8ef9-f9651fd8831d:145"
+  } ]
+}

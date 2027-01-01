@@ -37,6 +37,13 @@ public class ScenarioWorkflowImpl implements ScenarioWorkflow {
                 yield activities(retry(200, 3), 30).ping(step);
             }
             case "hold" -> activities(retry(300, 5), 3).hold(step); // startToClose 3 s: a dead worker is noticed
+            case "markers" -> { // every way workflow code reads something that could differ on replay: each is in history
+                java.time.Instant at = Workflow.now();
+                java.util.UUID id = Workflow.randomUUID();
+                long draw = Workflow.newRandom().nextInt(1000);
+                String config = Workflow.sideEffect(String.class, () -> "config-v1");
+                yield activities(retry(200, 3), 30).ping(new Step(config)) + ":" + at.getEpochSecond() + ":" + id + ":" + draw;
+            }
             case "retryLater" -> activities(retry(s.seconds() * 1000L, 3), 30).failsOnce(step);
             default -> throw new IllegalArgumentException("unknown scenario " + s.name());
         };
