@@ -1,5 +1,8 @@
 package dev.dwe.examples;
 
+import dev.dwe.examples.fulfilment.FulfilmentActivitiesImpl;
+import dev.dwe.examples.fulfilment.FulfilmentWorkflow;
+import dev.dwe.examples.fulfilment.FulfilmentWorkflowImpl;
 import dev.dwe.examples.order.InventoryActivitiesImpl;
 import dev.dwe.examples.order.OrderWorkflow;
 import dev.dwe.examples.order.OrderWorkflowImpl;
@@ -55,6 +58,8 @@ public final class WorkerMain {
         boolean broken = Boolean.parseBoolean(flags.getOrDefault("broken", "false"));
         worker.registerWorkflow(OrderWorkflow.class, OrderWorkflowImpl::new)
                 .registerWorkflow(ScenarioWorkflow.class, () -> new ScenarioWorkflowImpl(broken))
+                .registerWorkflow(FulfilmentWorkflow.class, FulfilmentWorkflowImpl::new)
+                .registerActivities(new FulfilmentActivitiesImpl(downstream))
                 .registerActivities(new ScenarioActivitiesImpl(downstream))
                 .registerActivities(new PaymentActivitiesImpl(downstream))
                 .registerActivities(new InventoryActivitiesImpl(downstream))

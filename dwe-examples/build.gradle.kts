@@ -25,3 +25,11 @@ tasks.test {
         showStandardStreams = false
     }
 }
+
+// demo/crash-recovery.sh runs the worker as a plain process: copy its runtime classpath (the SDK, common and their
+// dependencies, plus the examples jar) to one directory so the script can start it with `java -cp 'build/demo/lib/*'`.
+tasks.register<Sync>("demoDist") {
+    from(tasks.jar)
+    from(sourceSets["main"].runtimeClasspath.filter { it.isFile })
+    into(layout.buildDirectory.dir("demo/lib"))
+}
