@@ -140,6 +140,7 @@ public final class Driver {
 
     private Driver(SimCluster cluster, Options options) {
         this.cluster = cluster;
+        this.running = new Snapshot.Running(cluster.dataSource());
         this.options = options;
         this.rnd = new Random(options.seed() * 31 + 7);
         this.planRnd = new Random(options.seed() * 17 + 3);
@@ -960,8 +961,10 @@ public final class Driver {
      * I7 and I4 can be true only for an instant, and at quiescence no run is RUNNING, so both are read between steps:
      * one consistent snapshot of the RUNNING runs. Reads only: it never changes what the run does.
      */
+    private final Snapshot.Running running;
+
     private void sampleMidRun() {
-        Snapshot live = Snapshot.loadRunning(cluster.dataSource());
+        Snapshot live = running.load();
         violations.addAll(Invariants.singleLiveRun(live));
         for (Violation x : Invariants.noLostWorkflow(live)) {
             sampled.putIfAbsent(x.rule() + "|" + x.workflowId() + "|" + x.runId() + "|" + x.detail(),
