@@ -24,7 +24,7 @@ HOLDS = [
     ("22 checks passed", 5.0),
 ]
 SCENARIO2_KEEP = ("\r\n== Scenario 2", "worker C started", "SIGKILL -> server #1", "server #2 started",
-                  "released the held call", "workflow COMPLETED", "step 2 ran twice", "\r\n== RESULT")
+                  "released the held call", "step 2 ran twice", "\r\n== RESULT")
 PACE = 0.12
 
 
