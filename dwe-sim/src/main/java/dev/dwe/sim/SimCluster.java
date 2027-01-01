@@ -238,6 +238,21 @@ public final class SimCluster implements AutoCloseable {
         return options.shards();
     }
 
+    /** Clock skew: this server's wall clock jumps by {@code delta} (negative goes backwards). Its monotonic nanos do not move. */
+    public void skewClock(int index, java.time.Duration delta) {
+        servers.get(index).clock().advance(delta);
+    }
+
+    /** The latest wall-clock reading of any server. */
+    public java.time.Instant latestClock() {
+        return servers.stream().map(Server::now).max(java.util.Comparator.naturalOrder()).orElseThrow();
+    }
+
+    /** The wall clock of the server that owns the shard of this workflow id now. */
+    public java.time.Instant nowOf(String workflowId) {
+        return ownerOf(workflowId).now();
+    }
+
     /** Moves every server's clock and nanos together (no skew). */
     public void advanceAll(java.time.Duration d) {
         servers.forEach(s -> s.advance(d));

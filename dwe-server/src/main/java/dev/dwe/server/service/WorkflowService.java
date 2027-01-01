@@ -165,6 +165,7 @@ public class WorkflowService {
             }
             int attempt = state.wtFailures() + 1;
             Instant now = clock.instant();
+            Instant at = state.eventTime(now); // recorded time (ADR-030); timers below stay on the raw clock
             StateExtras extras = StateExtras.none().withNewTimers(new NewTimer(
                     TimerTask.WORKFLOW_TASK_TIMEOUT, now.plus(taskTimeout), task.scheduledEventId(), attempt));
             Object written;
@@ -174,7 +175,7 @@ public class WorkflowService {
                                 List.of(), List.of(task.taskId()), extras.withWtFailures(state.wtFailures(), state.wtFailures())))
                         : history.append(shard, new AppendRequest(task.workflowId(), task.runId(), state.nextEventId(),
                                 List.of(new Event.WorkflowTaskStarted(
-                                        state.nextEventId(), now, task.scheduledEventId(), workerId)),
+                                        state.nextEventId(), at, task.scheduledEventId(), workerId)),
                                 List.of(), List.of(task.taskId()), null, extras));
             } catch (HistoryConflictException moved) {
                 continue; // an event landed first (a completed activity, say): look again
@@ -203,9 +204,10 @@ public class WorkflowService {
         ExecutionState state = inFlight.state();
         long next = state.nextEventId();
         Instant now = clock.instant();
+        Instant at = state.eventTime(now); // recorded time (ADR-030); timers stay on the raw clock
         CommandApplier.Applied applied;
         try {
-            applied = CommandApplier.apply(request.commands(), state, next + 1, now);
+            applied = CommandApplier.apply(request.commands(), state, next + 1, now, at);
         } catch (InvalidCommandException invalid) {
             // Invariant 5: nothing from a bad batch is appended. The task fails and is retried.
             try {
@@ -216,7 +218,7 @@ public class WorkflowService {
             throw invalid;
         }
         List<Event> toAppend = new ArrayList<>();
-        toAppend.add(new Event.WorkflowTaskCompleted(next, now, token.scheduledEventId()));
+        toAppend.add(new Event.WorkflowTaskCompleted(next, at, token.scheduledEventId()));
         toAppend.addAll(applied.events());
         List<NewTransferTask> newTasks = new ArrayList<>(applied.newTasks());
         // Events that arrived after this task's Started event (and are not its own failure record) were not seen
@@ -224,7 +226,7 @@ public class WorkflowService {
         long arrived = next - inFlight.startedEventId() - 1 - (state.wtFailures() > 0 ? 1 : 0);
         if (arrived > 0 && applied.newState() == null) {
             long id = next + toAppend.size();
-            toAppend.add(new Event.WorkflowTaskScheduled(id, now, state.taskQueue()));
+            toAppend.add(new Event.WorkflowTaskScheduled(id, at, state.taskQueue()));
             newTasks.add(new NewTransferTask(TransferTask.WORKFLOW, id, state.taskQueue()));
         }
         StateExtras extras = applied.extras()
@@ -277,6 +279,7 @@ public class WorkflowService {
     private void recordFailure(ShardContext shard, ExecutionState state, long scheduledEventId, Failure failure, Long consumedTimerId) {
         int failures = state.wtFailures();
         Instant now = clock.instant();
+        Instant at = state.eventTime(now); // recorded time (ADR-030); the retry timer below stays on the raw clock
         StateExtras extras = StateExtras.none()
                 .withWtFailures(failures, failures + 1)
                 .withNewTimers(new NewTimer(TimerTask.WORKFLOW_TASK_RETRY,
@@ -286,8 +289,8 @@ public class WorkflowService {
                 : extras.withCancelTimers(new TimerSelector(TimerTask.WORKFLOW_TASK_TIMEOUT, scheduledEventId));
         if (failures == 0) {
             Event event = failure != null
-                    ? new Event.WorkflowTaskFailed(state.nextEventId(), now, scheduledEventId, failure)
-                    : new Event.WorkflowTaskTimedOut(state.nextEventId(), now, scheduledEventId);
+                    ? new Event.WorkflowTaskFailed(state.nextEventId(), at, scheduledEventId, failure)
+                    : new Event.WorkflowTaskTimedOut(state.nextEventId(), at, scheduledEventId);
             push(history.append(shard, new AppendRequest(state.workflowId(), state.runId(), state.nextEventId(),
                     List.of(event), List.of(), List.of(), null, extras)));
         } else {
@@ -376,10 +379,10 @@ public class WorkflowService {
             Event started = history.readEvent(timer.shardId(), timer.workflowId(), timer.runId(), timer.startedEventId())
                     .orElseThrow(() -> new IllegalStateException("no TimerStarted at event " + timer.startedEventId()));
             long next = state.get().nextEventId();
-            Instant now = clock.instant();
-            List<Event> events = new ArrayList<>(List.of(new Event.TimerFired(next, now, ((Event.TimerStarted) started).timerId())));
+            Instant at = state.get().eventTime(clock.instant()); // recorded time (ADR-030)
+            List<Event> events = new ArrayList<>(List.of(new Event.TimerFired(next, at, ((Event.TimerStarted) started).timerId())));
             List<NewTransferTask> tasks = new ArrayList<>();
-            WorkflowTaskScheduling.scheduleUnlessPending(history, state.get(), now, next, events, tasks);
+            WorkflowTaskScheduling.scheduleUnlessPending(history, state.get(), at, next, events, tasks);
             try {
                 push(history.append(shard, new AppendRequest(timer.workflowId(), timer.runId(), next, events, tasks, List.of(), null,
                         StateExtras.none().withConsumedTimers(timer.taskId()))));

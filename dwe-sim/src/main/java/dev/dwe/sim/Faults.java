@@ -17,7 +17,8 @@ public final class Faults {
     public static final String PARTITION = "PARTITION";
     public static final String OWNER_DROP = "OWNER_DROP";
     public static final String STALE_CONTEXT = "STALE_CONTEXT";
-    public static final List<String> ALL = List.of(DUP_TASK, COMMIT_EXC, WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT);
+    public static final String CLOCK_SKEW = "CLOCK_SKEW";
+    public static final List<String> ALL = List.of(DUP_TASK, COMMIT_EXC, WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT, CLOCK_SKEW);
 
     public record Fired(String kind, String detail) {}
 

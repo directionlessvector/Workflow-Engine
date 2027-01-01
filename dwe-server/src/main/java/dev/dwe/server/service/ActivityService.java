@@ -171,11 +171,12 @@ public class ActivityService {
                 throw new StaleTaskException("run " + token.runId() + " is closed");
             }
             long next = state.nextEventId();
-            Instant now = clock.instant();
-            List<Event> events = new ArrayList<>(List.of(startedEvent(next, row, token),
-                    new Event.ActivityTaskCompleted(next + 1, now, token.scheduledEventId(), request.result())));
+            Instant startedAt = state.eventTime(row.startedAt());
+            Instant at = later(startedAt, state.eventTime(clock.instant())); // recorded time (ADR-030): not before the Started event written with it
+            List<Event> events = new ArrayList<>(List.of(startedEvent(next, row, token, startedAt),
+                    new Event.ActivityTaskCompleted(next + 1, at, token.scheduledEventId(), request.result())));
             List<NewTransferTask> tasks = new ArrayList<>();
-            WorkflowTaskScheduling.scheduleUnlessPending(history, state, now, next, events, tasks);
+            WorkflowTaskScheduling.scheduleUnlessPending(history, state, at, next, events, tasks);
             try {
                 push(history.append(shard, new AppendRequest(token.workflowId(), token.runId(), next, events, tasks, List.of(), null,
                         StateExtras.none()
@@ -213,8 +214,13 @@ public class ActivityService {
                 ActivityRow.CLOSED, token.attempt(), null, null);
     }
 
-    private static Event.ActivityTaskStarted startedEvent(long eventId, ActivityRow row, TaskToken token) {
-        return new Event.ActivityTaskStarted(eventId, row.startedAt(), token.scheduledEventId(), token.attempt(),
+    private static Instant later(Instant a, Instant b) {
+        return b.isAfter(a) ? b : a;
+    }
+
+    /** The Started event is written late, from the row: its time is the row's started_at, but never before the run's last event (ADR-030). */
+    private static Event.ActivityTaskStarted startedEvent(long eventId, ActivityRow row, TaskToken token, Instant time) {
+        return new Event.ActivityTaskStarted(eventId, time, token.scheduledEventId(), token.attempt(),
                 row.workerId() == null ? "unknown" : row.workerId());
     }
 
@@ -253,13 +259,15 @@ public class ActivityService {
                                     .withNewTimers(new NewTimer(TimerTask.ACTIVITY_RETRY, retryAt, scheduledEventId, attempt + 1)))));
                 } else {
                     long next = state.nextEventId();
+                    Instant startedAt = state.eventTime(row.startedAt());
+                    Instant at = later(startedAt, state.eventTime(now)); // recorded time (ADR-030); the retry timer above stays on the raw clock
                     Event outcome = failure != null
-                            ? new Event.ActivityTaskFailed(next + 1, now, scheduledEventId, failure)
-                            : new Event.ActivityTaskTimedOut(next + 1, now, scheduledEventId, TimeoutType.START_TO_CLOSE);
-                    List<Event> events = new ArrayList<>(List.of(new Event.ActivityTaskStarted(next, row.startedAt(),
+                            ? new Event.ActivityTaskFailed(next + 1, at, scheduledEventId, failure)
+                            : new Event.ActivityTaskTimedOut(next + 1, at, scheduledEventId, TimeoutType.START_TO_CLOSE);
+                    List<Event> events = new ArrayList<>(List.of(new Event.ActivityTaskStarted(next, startedAt,
                             scheduledEventId, attempt, row.workerId() == null ? "unknown" : row.workerId()), outcome));
                     List<NewTransferTask> tasks = new ArrayList<>();
-                    WorkflowTaskScheduling.scheduleUnlessPending(history, state, now, next, events, tasks);
+                    WorkflowTaskScheduling.scheduleUnlessPending(history, state, at, next, events, tasks);
                     push(history.append(shard, new AppendRequest(workflowId, runId, next, events, tasks, List.of(), null,
                             timersOut.withTransitions(new ActivityTransition(scheduledEventId, ActivityRow.STARTED, attempt,
                                     ActivityRow.CLOSED, attempt, null, null)))));
@@ -299,11 +307,11 @@ public class ActivityService {
                 return;
             }
             long next = state.get().nextEventId();
-            Instant now = clock.instant();
+            Instant at = state.get().eventTime(clock.instant()); // recorded time (ADR-030)
             List<Event> events = new ArrayList<>(List.of(
-                    new Event.ActivityTaskTimedOut(next, now, timer.startedEventId(), TimeoutType.SCHEDULE_TO_START)));
+                    new Event.ActivityTaskTimedOut(next, at, timer.startedEventId(), TimeoutType.SCHEDULE_TO_START)));
             List<NewTransferTask> tasks = new ArrayList<>();
-            WorkflowTaskScheduling.scheduleUnlessPending(history, state.get(), now, next, events, tasks);
+            WorkflowTaskScheduling.scheduleUnlessPending(history, state.get(), at, next, events, tasks);
             try {
                 push(history.append(shard, new AppendRequest(timer.workflowId(), timer.runId(), next, events, tasks, List.of(), null,
                         StateExtras.none()

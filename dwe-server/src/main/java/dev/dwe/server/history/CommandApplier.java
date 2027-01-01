@@ -23,6 +23,11 @@ public final class CommandApplier {
     private CommandApplier() {}
 
     public static Applied apply(List<Command> commands, ExecutionState run, long firstEventId, Instant now) {
+        return apply(commands, run, firstEventId, now, now);
+    }
+
+    /** {@code now} is the server's clock (timers are due at {@code now + delay}); {@code eventTime} is what the events record (ADR-030). */
+    public static Applied apply(List<Command> commands, ExecutionState run, long firstEventId, Instant now, Instant eventTime) {
         if (run.state() != ExecutionState.RUNNING) {
             throw new InvalidCommandException("run " + run.runId() + " is closed (state " + run.state() + ")");
         }
@@ -47,7 +52,7 @@ public final class CommandApplier {
                                 + ": startToClose is required (a positive duration), or a dead worker would strand the activity");
                     }
                     String queue = c.taskQueue() == null || c.taskQueue().isBlank() ? run.taskQueue() : c.taskQueue();
-                    events.add(new Event.ActivityTaskScheduled(eventId, now, c.activityType(), c.input(),
+                    events.add(new Event.ActivityTaskScheduled(eventId, eventTime, c.activityType(), c.input(),
                             RetryBackoff.orDefault(c.retryPolicy()), c.timeouts(), queue));
                     tasks.add(new NewTransferTask(TransferTask.ACTIVITY, eventId, queue));
                     activities.add(new NewActivity(eventId));
@@ -62,21 +67,21 @@ public final class CommandApplier {
                     if (c.fireAfter() == null || c.fireAfter().isZero() || c.fireAfter().isNegative()) {
                         throw new InvalidCommandException("command " + i + ": fireAfter must be positive");
                     }
-                    events.add(new Event.TimerStarted(eventId, now, c.timerId(), c.fireAfter()));
+                    events.add(new Event.TimerStarted(eventId, eventTime, c.timerId(), c.fireAfter()));
                     timers.add(new NewTimer(TimerTask.USER_TIMER, now.plus(c.fireAfter()), eventId, 1));
                 }
                 case Command.RecordMarker c -> {
                     if (c.markerName() == null || c.markerName().isBlank()) {
                         throw new InvalidCommandException("command " + i + ": markerName is required");
                     }
-                    events.add(new Event.MarkerRecorded(eventId, now, c.markerName(), c.details()));
+                    events.add(new Event.MarkerRecorded(eventId, eventTime, c.markerName(), c.details()));
                 }
                 case Command.CompleteWorkflowExecution c -> {
-                    events.add(new Event.WorkflowExecutionCompleted(eventId, now, c.result()));
+                    events.add(new Event.WorkflowExecutionCompleted(eventId, eventTime, c.result()));
                     newState = ExecutionState.COMPLETED;
                 }
                 case Command.FailWorkflowExecution c -> {
-                    events.add(new Event.WorkflowExecutionFailed(eventId, now, c.failure()));
+                    events.add(new Event.WorkflowExecutionFailed(eventId, eventTime, c.failure()));
                     newState = ExecutionState.FAILED;
                 }
                 case Command.RequestCancelActivityTask c -> throw unsupported(i, c, 2);

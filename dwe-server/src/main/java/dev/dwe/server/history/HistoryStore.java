@@ -501,7 +501,7 @@ public class HistoryStore { // not final: the sim decorates it to record committ
 
     public Optional<ExecutionState> loadExecution(int shardId, String workflowId, UUID runId) {
         try (Connection c = dataSource.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT workflow_type, task_queue, state, next_event_id, wt_failures"
+                PreparedStatement ps = c.prepareStatement("SELECT workflow_type, task_queue, state, next_event_id, wt_failures, last_event_time"
                         + " FROM workflow_executions WHERE shard_id = ? AND workflow_id = ? AND run_id = ?")) {
             ps.setInt(1, shardId);
             ps.setString(2, workflowId);
@@ -509,7 +509,7 @@ public class HistoryStore { // not final: the sim decorates it to record committ
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next()
                         ? Optional.of(new ExecutionState(shardId, workflowId, runId, rs.getString(1), rs.getString(2),
-                                rs.getInt(3), rs.getLong(4), rs.getInt(5)))
+                                rs.getInt(3), rs.getLong(4), rs.getInt(5), rs.getTimestamp(6).toInstant()))
                         : Optional.empty();
             }
         } catch (SQLException e) {

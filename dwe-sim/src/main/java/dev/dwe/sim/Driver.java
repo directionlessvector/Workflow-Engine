@@ -343,6 +343,67 @@ public final class Driver {
     }
 
     /** Picks, from the seed, one of the enabled faults and injects it now (or says it was not applicable). */
+    /** Jumps a clock can take, and the widest spread allowed between the fastest and slowest clock: under the 10 s task timeouts, so a task started on the slowest server is never past its deadline on the fastest. */
+    private static final long[] SKEW_SECONDS = {-5, -3, -2, -1, 1, 2, 3, 5};
+    private static final Duration MAX_SPREAD = Duration.ofSeconds(5);
+
+    /**
+     * Fault: one server's wall clock jumps (size and direction from the seed), then another server restarts so its shards
+     * move to the others: a run that was written under one clock is now written under another. A forward jump never takes a
+     * clock past the deadline of a task the worker means to answer in time (that would cost an attempt the plan cannot
+     * predict, see {@link #advance}); a jump that would is turned into the same jump backwards.
+     */
+    private void skewStep() {
+        int victim = rnd.nextInt(cluster.serverCount());
+        Duration delta = Duration.ofSeconds(SKEW_SECONDS[rnd.nextInt(SKEW_SECONDS.length)]);
+        int mover = rnd.nextInt(cluster.serverCount());
+        if (!delta.isNegative()) {
+            java.time.Instant earliest = null;
+            for (ActHandle h : activityTasks) {
+                if (h.behavior() != Plan.Behavior.LATE && (earliest == null || h.deadline().isBefore(earliest))) {
+                    earliest = h.deadline();
+                }
+            }
+            for (WtHandle h : workflowTasks) {
+                if (!h.slow() && (earliest == null || h.deadline().isBefore(earliest))) {
+                    earliest = h.deadline();
+                }
+            }
+            java.time.Instant after = cluster.server(victim).now().plus(delta);
+            if (earliest != null && after.isAfter(cluster.latestClock()) && !after.isBefore(earliest.minusMillis(1))) {
+                delta = delta.negated();
+            }
+        }
+        // keep the clocks within MAX_SPREAD of each other: shorten the jump so the spread is exactly the limit, or skip it
+        java.time.Instant target = cluster.server(victim).now().plus(delta);
+        java.time.Instant hi = target;
+        java.time.Instant lo = target;
+        for (int i = 0; i < cluster.serverCount(); i++) {
+            if (i != victim) {
+                java.time.Instant t = cluster.server(i).now();
+                hi = t.isAfter(hi) ? t : hi;
+                lo = t.isBefore(lo) ? t : lo;
+            }
+        }
+        if (Duration.between(lo, hi).compareTo(MAX_SPREAD) > 0) {
+            Duration over = Duration.between(lo, hi).minus(MAX_SPREAD);
+            Duration shorter = delta.isNegative() ? delta.plus(over) : delta.minus(over);
+            delta = shorter.isNegative() == delta.isNegative() && !shorter.isZero() ? shorter : Duration.ZERO;
+        }
+        if (delta.isZero()) {
+            log("FAULT_NA", Faults.CLOCK_SKEW + " the clocks are already as far apart as allowed");
+            return;
+        }
+        cluster.skewClock(victim, delta);
+        String moved = "";
+        if (cluster.serverCount() > 1) {
+            var held = cluster.drop(mover);
+            cluster.recover(mover, held);
+            moved = "; server " + mover + " restarted, its shards " + held + " moved to the other servers";
+        }
+        cluster.faults().record(Faults.CLOCK_SKEW, "server " + victim + " clock " + (delta.isNegative() ? "" : "+") + delta.toSeconds() + "s" + moved);
+    }
+
     /** A takeover was injected: from here a server may still list a shard it lost, and a fence on it is the engine working. */
     private boolean staleOwnersExist;
 
@@ -365,6 +426,7 @@ public final class Driver {
                     log("FAULT_NA", Faults.STALE_CONTEXT + " no other server could take the shard");
                 }
             }
+            case Faults.CLOCK_SKEW -> skewStep();
             case Faults.OWNER_DROP -> {
                 if (rnd.nextBoolean()) { // between two requests: the process dies now
                     int victim = rnd.nextInt(cluster.serverCount());
@@ -493,7 +555,7 @@ public final class Driver {
         try {
             List<Command> commands = WorkflowReplayer.replay(definition, token.runId(), task.history());
             boolean slow = rnd.nextInt(100) < SLOW_WORKER_PERCENT;
-            workflowTasks.add(new WtHandle(token, commands, cluster.server(0).clock().instant().plus(WORKFLOW_TASK_TIMEOUT), slow));
+            workflowTasks.add(new WtHandle(token, commands, server.clock().instant().plus(WORKFLOW_TASK_TIMEOUT), slow));
             log("POLL_WT", "-> " + describe(token) + " commands=" + commands.size());
         } catch (RuntimeException e) {
             violations.add(new Violation("SIM", token.workflowId(), token.runId(), "the sim worker could not replay: " + e));
@@ -513,8 +575,7 @@ public final class Driver {
             log("ANSWER_WT", "none due");
             return;
         }
-        java.time.Instant now = cluster.server(0).clock().instant();
-        List<WtHandle> eligible = workflowTasks.stream().filter(t -> !t.slow() || now.isAfter(t.deadline())).toList();
+        List<WtHandle> eligible = workflowTasks.stream().filter(t -> !t.slow() || cluster.nowOf(t.token().workflowId()).isAfter(t.deadline())).toList();
         if (eligible.isEmpty()) {
             log("ANSWER_WT", "none eligible: only slow workers hold tasks");
             return;
@@ -581,19 +642,18 @@ public final class Driver {
             log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " HANG (never answered)");
             return;
         }
-        java.time.Instant polledAt = cluster.server(0).clock().instant();
+        java.time.Instant polledAt = server.clock().instant(); // the deadline is the starting server's clock plus the timeout, as in the timer row
         activityTasks.add(new ActHandle(token, index, behavior, polledAt.plusSeconds(plan == null ? 10 : plan.steps().get(index).startToCloseSeconds()),
                 behavior == Plan.Behavior.LATE && rnd.nextInt(100) < 60));
         log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " " + behavior);
     }
 
     private void answerActivityTask() {
-        java.time.Instant now = cluster.server(0).clock().instant();
         // Eligible: an in-time answer at any time; a LATE one only once its deadline has passed AND the timeout timer has
         // acted on the attempt; the repeat of an accepted answer once its delay is over.
         List<Object> eligible = new ArrayList<>();
         for (ActHandle h : activityTasks) {
-            if (h.behavior() != Plan.Behavior.LATE || (now.isAfter(h.deadline()) && attemptOver(h.token()) && (!h.waitForNext() || nextAttemptReached(h.token())))) {
+            if (h.behavior() != Plan.Behavior.LATE || (cluster.nowOf(h.token().workflowId()).isAfter(h.deadline()) && attemptOver(h.token()) && (!h.waitForNext() || nextAttemptReached(h.token())))) {
                 eligible.add(h);
             }
         }
@@ -724,19 +784,20 @@ public final class Driver {
         // An answer that arrives after its start-to-close timeout is rightly rejected and costs an attempt, which the
         // plan cannot predict. So the clock never passes the deadline of an activity task the worker means to answer:
         // only a planned HANG times out. A slow workflow-task worker (about 12%) answers only after the timeout; that answer is refused as stale and the task is redelivered.
-        java.time.Instant now = cluster.server(0).clock().instant();
+        // A deadline is an instant on the clock of the server that started the task; the timer fires on whichever server owns
+        // the shard when it is due, which a takeover can change, so the room is measured on the latest clock of any server.
         for (ActHandle h : activityTasks) {
             if (h.behavior() == Plan.Behavior.LATE) {
                 continue; // a late worker is meant to miss its deadline
             }
-            Duration room = Duration.between(now, h.deadline()).minusMillis(1);
+            Duration room = Duration.between(cluster.latestClock(), h.deadline()).minusMillis(1);
             if (room.compareTo(d) < 0) {
                 d = room;
             }
         }
         for (WtHandle h : workflowTasks) {
             if (!h.slow()) {
-                Duration room = Duration.between(now, h.deadline()).minusMillis(1);
+                Duration room = Duration.between(cluster.latestClock(), h.deadline()).minusMillis(1);
                 if (room.compareTo(d) < 0) {
                     d = room;
                 }
