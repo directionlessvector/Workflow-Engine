@@ -49,7 +49,10 @@ class SmokeRunTest {
                 assertThat(v.quiescent()).as("seed " + r.seed() + " quiescent").isTrue();
                 assertThat(v.runs()).as("seed " + r.seed() + " runs").isGreaterThanOrEqualTo(WORKFLOWS);
                 assertThat(v.completed() + v.failed()).as("seed " + r.seed() + " every run closed").isEqualTo(v.runs());
-                assertThat(v.injected().getOrDefault(Faults.COMMIT_EXC, 0)).as("seed " + r.seed() + " COMMIT_EXC injected").isPositive();
+                assertThat(v.completed()).as("seed " + r.seed() + " some workflows complete (a run that fails everything is not healthy)").isPositive();
+                for (String kind : r.faults()) {
+                    assertThat(v.injected().getOrDefault(kind, 0)).as("seed " + r.seed() + " " + kind + " injected").isPositive();
+                }
                 if (!r.faults().containsAll(TAKEOVER)) {
                     assertThat(v.injected().keySet()).as("seed " + r.seed() + " has no takeover").doesNotContainAnyElementsOf(TAKEOVER);
                 }

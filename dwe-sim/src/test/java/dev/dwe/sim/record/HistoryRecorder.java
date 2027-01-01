@@ -85,10 +85,19 @@ public final class HistoryRecorder {
         }
         Path out = Path.of(args[0]);
         Files.createDirectories(out);
-        for (Fixture f : fixtures()) {
-            Files.writeString(out.resolve(f.name() + ".json"), record(f) + "\n");
-            System.out.println("recorded " + f.name());
+        for (var e : recordAll().entrySet()) {
+            Files.writeString(out.resolve(e.getKey() + ".json"), e.getValue());
+            System.out.println("recorded " + e.getKey());
         }
+    }
+
+    /** Every fixture's file content, by name, as {@code main} would write it. Writes nothing (used to check a re-recording is identical). */
+    public static java.util.Map<String, String> recordAll() throws IOException, InterruptedException {
+        java.util.Map<String, String> all = new java.util.TreeMap<>();
+        for (Fixture f : fixtures()) {
+            all.put(f.name(), record(f) + "\n");
+        }
+        return all;
     }
 
     static String record(Fixture f) throws IOException, InterruptedException {

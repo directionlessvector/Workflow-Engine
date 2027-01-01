@@ -1,6 +1,6 @@
 {
   "name" : "activity-retry-then-success",
-  "what" : "an activity fails twice, its retry timers fire, the third attempt succeeds",
+  "what" : "an activity fails twice and succeeds on its third attempt (attempts live in the activity row, so the history carries only the outcome)",
   "workflowClass" : "dev.dwe.examples.scenario.ScenarioWorkflowImpl",
   "workflowType" : "scenario",
   "input" : "{\"name\":\"keyed\",\"seconds\":0}",

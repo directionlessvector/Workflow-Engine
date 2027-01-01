@@ -48,4 +48,12 @@ class PlantedBugIsTestOnlyTest {
         assertThat(main.resolve("java/dev/dwe/sim/plant")).doesNotExist();
         assertThat(root().resolve("dwe-sim/src/test/java/dev/dwe/sim/plant/StaleAttemptAcceptedPlant.java")).exists();
     }
+
+    @Test
+    void theSimDependsOnTheExamplesOnlyFromItsTests() throws IOException {
+        String build = Files.readString(root().resolve("dwe-sim/build.gradle.kts"));
+        assertThat(build).contains("testImplementation(project(\":dwe-examples\"))");
+        assertThat(build).doesNotContainPattern("(?<![tT]est)[iI]mplementation\\(project\\(\":dwe-examples\"\\)\\)");
+        assertThat(Files.readString(root().resolve("settings.gradle.kts"))).doesNotContain("planted");
+    }
 }

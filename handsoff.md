@@ -3,7 +3,7 @@
 Update this at the end of every working session, and before any stop for review. It is the
 one-page answer to "where were we?". Longer history lives in `docs/07-progress.md`.
 
-**Last updated:** 2026-12-31 (STOP TIMER-FIX: timer rescan built, ADR-031; S2b faults 3-6 still pending)
+**Last updated:** 2027-01-01 (STOP S3)
 
 ## What we are doing
 S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now checks attempts per activity, the driver plans LATE and DUPLICATE answers (accepted = `STALE` violation), I4 and I7 are sampled mid-run, I2 (CountingDownstream) exists, and a rare planted bug (`stale-attempt-accepted`, 23 of 100 seeds at 10 workflows) is recorded with a double-run proof. No engine code changed. Numbers: `docs/07-progress.md`. Plan: "S2a as built". S2b (faults, I5, clock skew, ADR-030 clamp) is NOT started.
@@ -81,3 +81,8 @@ Subagent prompts carry the graphify rule.
 
 ## Next step
 User review of STOP TIMER-FIX. Then, only if asked: S2b faults 3-6 (WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT), I5 plant with its seed, the 30-seed all-faults run, S2b matrix; S2c later. Commits after `9b448ff` are not pushed.
+
+## STOP S3 (2027-01-01)
+- S3 done: strict args, test-only planted bug with a pinned reproducing seed, replay fixtures (`:dwe-sim:recordHistories` by hand; test in dwe-examples), CI smoke (5 seeds x 300). Suite 626/0/1 skipped, 10 m 29 s. dwe-server untouched. Numbers in docs/07-progress.md.
+- Known: `timer-rescan-disabled` is masked by CLOCK_SKEW too; only `stale-attempt-accepted` is an in-test regression plant; other plants run from `plant.py`.
+- Next: S4 (10,000-workflow run, real-process chaos, nightly). Not started. Nothing pushed after 9b448ff.

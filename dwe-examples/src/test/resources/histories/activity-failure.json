@@ -1,6 +1,6 @@
 {
   "name" : "activity-failure",
-  "what" : "an activity exhausts its retry policy and the workflow fails",
+  "what" : "an activity fails all three attempts (the history carries only the final failure) and the workflow fails",
   "workflowClass" : "dev.dwe.examples.scenario.ScenarioWorkflowImpl",
   "workflowType" : "scenario",
   "input" : "{\"name\":\"alwaysFails\",\"seconds\":0}",
