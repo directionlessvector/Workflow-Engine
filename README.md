@@ -4,7 +4,7 @@ A minimal Temporal in Java, Spring Boot and PostgreSQL: multi-step workflows tha
 
 ![Terminal recording of the demo: a worker is killed with SIGKILL in the middle of step 2, a new worker finishes the workflow, the history shows step 2 started twice with one idempotency key and applied once, then a server kill, then PASS.](docs/assets/demo.gif)
 
-*A real recording of [`demo/crash-recovery.sh`](demo/crash-recovery.sh) (asciinema, rendered by agg; [how it was made](docs/assets/record-demo.sh)). **Cut:** all waiting is replaced by a fixed pace and pauses, and scenario 2 is trimmed to the server kill, the explanation of its second run and PASS (its history, calls and 7 checks are in the full output). No output text was changed or typed.*
+*A real recording of [`demo/crash-recovery.sh`](demo/crash-recovery.sh) (asciinema, rendered by agg; [how it was made](docs/assets/record-demo.sh)). **Cut:** all waiting is replaced by a fixed pace and pauses, and scenario 2 is trimmed to the server kill, the explanation of its second run and PASS (its history, calls and 7 checks are in the full output). No output text was changed or typed. The recorded run is one more run than the five timed in the table below (its last line says 30 s in total).*
 
 ## Run it
 

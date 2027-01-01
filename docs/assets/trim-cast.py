@@ -41,13 +41,13 @@ def main():
         keep = (not in_s2) or text.startswith(SCENARIO2_KEEP) or text.startswith("22 checks passed") or "checks passed" in text
         if text.startswith("\r\n== RESULT") or "checks passed" in text:
             keep = True
-        if in_s2 and text.startswith("workflow COMPLETED") and not text.startswith("workflow COMPLETED 2"):
-            keep = False  # the scenario-1 line is before the switch; this guards nothing else
         if keep:
             kept.append(text)
         else:
             dropped += 1
-    assert all(k in [e[2] for e in events] for k in kept), "a kept event is not a recorded event"
+    recorded = [e[2] for e in events]
+    it = iter(recorded)  # the kept events must be a subsequence of the recording, byte for byte
+    assert all(any(k == r for r in it) for k in kept), "a kept event is not a recorded event, or the order changed"
     header.update(width=cols, height=rows)
     t = 0.5
     with open(out, "w") as f:

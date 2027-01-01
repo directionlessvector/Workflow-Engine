@@ -74,8 +74,8 @@ and behaviour under random faults is checked by the simulation and the real-proc
 | 5 | Scale: sticky cache, continueAsNew, backpressure | not started |
 | 6 | AWS deploy + load results | not started |
 
-See [docs/04-phases.md](docs/04-phases.md) for exit criteria and
-[docs/07-progress.md](docs/07-progress.md) for the running log.
+See [docs/04-phases.md](04-phases.md) for exit criteria and
+[docs/07-progress.md](07-progress.md) for the running log.
 
 ## Layout
 
@@ -97,7 +97,7 @@ Code navigation goes through graphify before grep — see
 `CLAUDE.md` §2 for the query set used in this repo. The superpowers plugin supplies
 the development workflow (TDD, brainstorming, subagent code review); its plans land
 in `docs/superpowers/plans/` and the durable outcome of each plan is logged in
-`docs/07-progress.md`.
+`07-progress.md`.
 
 ## Running locally
 
