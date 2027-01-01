@@ -18,7 +18,7 @@ MUTATIONS = {
         ("if (token.attempt() != state.wtFailures() + 1) {", "if (false) {"),
     ], ["I1"], "a stale or repeated workflow-task answer is applied instead of refused (invariant 5/6 guards removed)"),
     "timer-fired-without-start": (S + "service/WorkflowService.java", [
-        ("new Event.TimerFired(next, now, ((Event.TimerStarted) started).timerId())", 'new Event.TimerFired(next, now, "bogus")'),
+        ("new Event.TimerFired(next, at, ((Event.TimerStarted) started).timerId())", 'new Event.TimerFired(next, at, "bogus")'),
     ], ["I3"], "a TimerFired names a timer that was never started"),
     "workflow-task-row-skipped": (S + "service/WorkflowTaskScheduling.java", [
         ("tasks.add(new NewTransferTask(TransferTask.WORKFLOW, id, state.taskQueue()));", "// planted: no outbox row"),

@@ -165,8 +165,8 @@ class AppendEventsTest extends DbTest {
 
         assertEquals(List.of(1L, 2L, 3L), history.stream().map(Event::eventId).toList());
         assertTrue(history.get(0) instanceof Event.WorkflowExecutionStarted);
-        assertEquals(Optional.of(new ExecutionState(0, "order-1", runId, "placeOrder", "orders", 0, 4)),
-                store.loadExecution(0, "order-1", runId));
+        assertEquals(Optional.of(new ExecutionState(0, "order-1", runId, "placeOrder", "orders", 0, 4, 0,
+                history.get(history.size() - 1).eventTime())), store.loadExecution(0, "order-1", runId)); // last_event_time is the last event's time
         assertEquals(Optional.empty(), store.loadExecution(0, "order-1", UUID.randomUUID()));
     }
 }
