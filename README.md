@@ -165,7 +165,7 @@ Machine for every number: Apple M4, 10 cores, 16 GB, macOS (Darwin 24.5), Java 2
 | Demo does not pass vacuously | exits 1 when the downstream does not deduplicate (`DEMO_DOWNSTREAM_ARGS=--dedupe=false`), and exits 1 with logs when a workflow does not complete in time (`DEMO_COMPLETE_DEADLINE=2`) | one run each |
 | Deterministic simulation | four runs of 10,000 workflows, 2 servers x 3 shards, 40,393 workflow runs, about 1.1 million driver steps, 67,209 injected faults in the three all-fault runs, **0 violations**, every run quiescent | about 15 minutes each (85.8 to 91.4 ms per workflow); three with all seven fault kinds, one without clock skew and the two takeover faults |
 | Real-process chaos | 2 servers and 2 workers under seeded SIGKILL, SIGSTOP, SIGCONT and restart, 12 workflows: I1, I3, I4, I6, I7 and I2 hold | 5 of 5 runs, 51 s each on the first script, 66 to 68 s on the committed one |
-| Test suite | 640 tests, 0 failed, 1 skipped (635 with the demo's 5 tests; the run below was 11 m 17 s) | locally 12 m 11 s at 635 tests and 11 m 17 s at 640 (`clean test`); CI (GitHub) 14 m 38 s at 635 |
+| Test suite | 640 tests, 0 failed, 1 skipped | locally 12 m 11 s at 635 tests and 11 m 17 s at 640 (`clean test`); CI (GitHub) 14 m 38 s at 635 |
 | Shard reload | 3.0, 3.7 and 3.5 ms p99 over 200 reloads of 1,000 executions | local container |
 | Workflows/sec, activities/sec, p99 schedule-to-start, replay cost per 1k events | `TBD` | Phase 6, not measured |
 
