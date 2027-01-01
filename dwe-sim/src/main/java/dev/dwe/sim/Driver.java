@@ -82,7 +82,7 @@ public final class Driver {
     public record Verdict(long seed, int workflows, String fingerprint, String traceHash, List<Violation> violations,
             Map<String, Integer> ops, Map<String, Integer> rejected, int steps, int runs, int completed, int failed,
             boolean quiescent, long millis, Map<String, Long> opMillis, List<String> trace, List<String> traceTail, int effects, int redeliveries,
-            Map<String, Integer> injected) {}
+            Map<String, Integer> injected, Map<String, Integer> observed) {}
 
     /** A slow worker answers only after the task's timeout, so its answer is late: refused as stale, or applied to a task already redelivered. */
     private record WtHandle(TaskToken token, List<Command> commands, java.time.Instant deadline, boolean slow) {}
@@ -132,6 +132,8 @@ public final class Driver {
     private String lastOp = "";
     private String attempting = "";
     private final Map<String, Integer> injected = new java.util.TreeMap<>(); // faults that fired, by kind
+    /** Things the run saw that no checker asserts on (ADR-030): reported, never a violation. */
+    private final Map<String, Integer> observed = new java.util.TreeMap<>();
     private int started;
     private int duplicates;
     private int steps;
@@ -212,7 +214,7 @@ public final class Driver {
         String fingerprint = Fingerprint.of(cluster.dataSource());
         return new Verdict(options.seed(), options.workflows(), fingerprint, HexFormat.of().formatHex(traceDigest.digest()),
                 dedupe(all), ops, rejected, steps, expected.size(), completed, failed, quiescent, (System.nanoTime() - begin) / 1_000_000, opMillis(),
-                options.keepTrace() ? trace : List.of(), List.copyOf(tail), downstream.calls().size(), downstream.redeliveries(), new java.util.TreeMap<>(injected));
+                options.keepTrace() ? trace : List.of(), List.copyOf(tail), downstream.calls().size(), downstream.redeliveries(), new java.util.TreeMap<>(injected), new java.util.TreeMap<>(observed));
     }
 
     /** The same I7 violation sampled many times is one finding. */
@@ -282,6 +284,9 @@ public final class Driver {
             log("FAULT_SURFACED", attempting + " " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
         recoverDrops();
+        if (options.faults().contains(Faults.CLOCK_SKEW)) {
+            trackUserTimers();
+        }
     }
 
     /** A server process died inside a request: the leases are forced to expire and the others (or the restarted server) take over before the next step. */
@@ -823,11 +828,48 @@ public final class Driver {
         log("ADVANCE", d.toString());
     }
 
+    /** A user timer as first seen: real time then, and its delay on the clock of the server that owned it then. */
+    private record TimerSeen(java.time.Instant real, Duration delay) {}
+
+    private final Map<Long, TimerSeen> userTimers = new java.util.TreeMap<>();
+
+    /**
+     * Notes each new user timer row with the real time it appeared at and its delay (due minus the owner's clock), so a firing
+     * can be compared with real time however the clocks of the servers have drifted. Observation only (ADR-030).
+     */
+    private void trackUserTimers() {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource());
+        jdbc.query("SELECT task_id, workflow_id, fire_at FROM timer_tasks WHERE kind = 0", rs -> {
+            long id = rs.getLong(1);
+            if (!userTimers.containsKey(id)) {
+                java.time.Instant due = rs.getTimestamp(3).toInstant();
+                userTimers.put(id, new TimerSeen(cluster.realNow(), Duration.between(cluster.nowOf(rs.getString(2)), due)));
+            }
+        });
+    }
+
     private void fireTimers() {
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(cluster.dataSource());
+        var before = new java.util.TreeSet<>(jdbc.queryForList("SELECT task_id FROM timer_tasks WHERE kind = 0", Long.class));
         for (int i = 0; i < cluster.serverCount(); i++) {
             cluster.server(i).timers().runDue();
         }
         log("FIRE", "all servers");
+        if (!before.isEmpty()) {
+            var after = new java.util.HashSet<Long>(jdbc.queryForList("SELECT task_id FROM timer_tasks WHERE kind = 0", Long.class));
+            for (long id : before) {
+                TimerSeen seen = userTimers.get(id);
+                if (after.contains(id) || seen == null) {
+                    continue;
+                }
+                // observed, never asserted (ADR-030): the firing server's clock was ahead of the one that started the timer, so it fired before its delay had passed in real time
+                Duration elapsed = Duration.between(seen.real(), cluster.realNow());
+                if (elapsed.compareTo(seen.delay().minusMillis(1)) < 0) {
+                    observed.merge("timer_fired_early_by_skew", 1, Integer::sum);
+                    log("OBSERVED", "timer_fired_early_by_skew timer " + id + " fired " + seen.delay().minus(elapsed).toMillis() + " ms before its delay had passed");
+                }
+            }
+        }
     }
 
     private void scan() {

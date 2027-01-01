@@ -63,6 +63,20 @@ class ClockSkewTest {
         assertThat(a.traceHash()).isEqualTo(b.traceHash());
     }
 
+    /** ADR-030: the clamp does not stop a skewed clock firing a timer early. The run reports it; no checker asserts on it. */
+    @Test
+    void timerFiredEarlyBySkewIsObservedNotAsserted() {
+        int early = 0;
+        for (long seed = 1; seed <= 6; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.CLOCK_SKEW);
+            early += v.observed().getOrDefault("timer_fired_early_by_skew", 0);
+            assertThat(v.violations()).as("seed " + seed + ": observing is not a violation").isEmpty();
+            assertThat(v.trace().stream().filter(l -> l.contains("timer_fired_early_by_skew")).count())
+                    .as("each observation is in the trace").isEqualTo((long) v.observed().getOrDefault("timer_fired_early_by_skew", 0));
+        }
+        assertThat(early).as("a server that is ahead does fire a user timer before real time").isGreaterThan(0);
+    }
+
     // ------------------------------------------------------------------ I6 under skew (S2c, decision D2)
 
     /** Two servers, one 5 s behind; the run's shard moves from the fast one to the slow one between two events. */

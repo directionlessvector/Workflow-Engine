@@ -29,6 +29,7 @@ public final class Main {
         boolean stopAtFirst = Boolean.parseBoolean(a.getOrDefault("stop-at-first", "false"));
 
         java.util.Map<String, Integer> totalInjected = new java.util.TreeMap<>();
+        java.util.Map<String, Integer> totalObserved = new java.util.TreeMap<>();
         int failures = 0;
         long totalMillis = 0;
         long totalWorkflows = 0;
@@ -56,6 +57,10 @@ public final class Main {
                     System.out.println("  downstream: " + v.effects() + " calls, " + v.redeliveries() + " redeliveries (same key again)");
                 }
                 v.injected().forEach((k, n) -> totalInjected.merge(k, n, Integer::sum));
+                v.observed().forEach((k, n) -> totalObserved.merge(k, n, Integer::sum));
+                if (!v.observed().isEmpty()) {
+                    System.out.println("  observed=" + v.observed());
+                }
                 if (!v.injected().isEmpty()) {
                     System.out.println("  injected=" + v.injected());
                 }
@@ -83,6 +88,7 @@ public final class Main {
                 totalWorkflows, totalMillis, totalWorkflows == 0 ? 0 : (double) totalMillis / totalWorkflows,
                 totalWorkflows == 0 ? 0 : (double) totalSteps / totalWorkflows);
         if (!faults.isEmpty()) {
+            System.out.println("observed in total: " + totalObserved);
             System.out.println("injected in total: " + totalInjected + (faults.stream().allMatch(f -> totalInjected.containsKey(f)) ? "" : "  MISSING KIND: a fault that never fired is a harness failure"));
         }
         System.out.println(Arrays.toString(rules == null ? new String[] {"all rules"} : rules));

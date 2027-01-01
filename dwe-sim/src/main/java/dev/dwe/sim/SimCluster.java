@@ -238,6 +238,13 @@ public final class SimCluster implements AutoCloseable {
         return options.shards();
     }
 
+    /** Real (unskewed) time: the epoch plus every {@link #advanceAll}. The servers' own clocks are this plus their skew. */
+    private java.time.Instant real = VirtualClock.EPOCH;
+
+    public java.time.Instant realNow() {
+        return real;
+    }
+
     /** Clock skew: this server's wall clock jumps by {@code delta} (negative goes backwards). Its monotonic nanos do not move. */
     public void skewClock(int index, java.time.Duration delta) {
         servers.get(index).clock().advance(delta);
@@ -255,6 +262,7 @@ public final class SimCluster implements AutoCloseable {
 
     /** Moves every server's clock and nanos together (no skew). */
     public void advanceAll(java.time.Duration d) {
+        real = real.plus(d);
         servers.forEach(s -> s.advance(d));
     }
 
@@ -291,6 +299,7 @@ public final class SimCluster implements AutoCloseable {
             s.clock.reset();
             s.ticker.reset();
         });
+        real = VirtualClock.EPOCH;
         servers.forEach(s -> s.shards().start());
         settle();
     }
