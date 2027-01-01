@@ -96,8 +96,8 @@ row held until commit. A new owner's acquire needs the exclusive lock, so it can
 commit between a write's check and its commit. (Proven in Phase 1 by the two-connection
 test: an acquire blocks while a write is open, and the same test fails against the join and
 autocommit versions.) The stale owner fails the check and
-shuts itself down. **[TARGET · Phase 3, exit 1: renewal, failover and shutdown are not
-built.]** (A plain read of the token is not enough: under READ COMMITTED the new owner
+shuts itself down: a stale owner's write is rejected by the database fence (`SplitBrainTest`), and an owner frozen
+mid-write loses its session and the shard fails over (`FrozenOwnerTest`). (A plain read of the token is not enough: under READ COMMITTED the new owner
 can commit in the gap. That was my first design, and ADR-013 is why it changed. This part
 is true today: it is in the docs.)
 
@@ -150,8 +150,8 @@ Static bytecode analysis for determinism. Runtime detection only catches diverge
 the replay where it happens, so a latent non-determinism can sit in production for
 weeks. Temporal does it at the bytecode level. I chose the chaos suite over that with
 the time I had, and I'd stand by the prioritisation, but it's the real gap.
-**[TARGET · Phase 4: the choice is recorded in ADR-009, but the chaos suite does not
-exist yet.]**
+The chaos suite now exists (the simulation and `ChaosUnderCheckTest`, see the ledger); it finds
+non-determinism in the engine, not latent non-determinism in a user's workflow code, so the gap I named stands.
 
 ---
 
@@ -201,12 +201,13 @@ run, and say what hardware produced it. If a bullet cannot be completed, drop it
 > - Made activity side effects safe under worker and coordinator failure using
 >   lease-fenced shard writes, transactional-outbox task dispatch, and stable
 >   per-activity idempotency keys, so a downstream that honours the key applies each
->   effect once. **[TARGET · Phase 3, exit 1: failover of a stale owner. The key, the outbox and
->   the worker and server kill tests are proven; see the ledger.]**
+>   effect once. (Proven: the key, the outbox, the worker and server kill tests, and failover of a stale owner;
+>   see the ledger.)
 > - Validated with a seeded deterministic simulation harness injecting worker kills,
->   lease expiries, and duplicate deliveries: `<W>` workflows, `<K>` induced failures,
->   `<V>` violations of seven state-machine invariants, with every failure reproducible
->   from its seed. **[TARGET · Phase 4]**
+>   lease expiries, clock skew and duplicate deliveries: four runs of 10,000 workflows and 67,209 injected
+>   faults in the three all-fault runs, 0 violations of the state-machine invariants (I1 to I7 and an
+>   exact-outcome check), on one Apple M4 laptop against a local PostgreSQL; a failure is reproducible from
+>   its seed (`PlantedBugReproducesFromItsSeedTest`). The real-process layer is 12 workflows, not 10,000.
 
 Pick two of the three for the resume; keep the third for the cover letter or the
 conversation.

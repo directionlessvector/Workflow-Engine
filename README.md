@@ -81,9 +81,10 @@ replays, and whatever the code does next it reports back as **commands**
 (`ScheduleActivityTask`, `StartTimer`, `CompleteWorkflowExecution`). The server validates
 those commands against history and appends them as events.
 
-Two invariants carry the whole design. Both are built. The fence being a lock is tested with two real
-connections (Phase 1). A stale owner shutting itself down after a pause is Phase 3, and behaviour under
-random kills is Phase 4.
+Two invariants carry the whole design. Both are built and tested. The fence being a lock is tested with two real
+connections (`ShardFencingTest`); a stale owner's write is rejected after a pause (`SplitBrainTest`, `FrozenOwnerTest`);
+and behaviour under random faults is checked by the simulation and the real-process chaos test
+([Simulation and chaos](#simulation-and-chaos)).
 
 1. **The history append and the outbound task row are written in one transaction.**
    A separate processor moves the row to the task queue. The task is never lost; at
@@ -177,7 +178,7 @@ Two layers, each with a job the other cannot do.
 dwe-common/     event + command types, serialization
 dwe-server/     frontend, history, matching, timer + transfer processors
 dwe-sdk/        worker, deterministic executor, Workflow/Activity APIs
-dwe-sim/        deterministic simulation harness (planned, Phase 4; not created yet)
+dwe-sim/        deterministic simulation: driver, faults, invariant checkers, planted-bug tool, fixture recorder
 dwe-examples/   order-fulfilment demo workflow, worker main, end-to-end tests
 dwe-loadtest/   k6 / Gatling scripts (planned, Phase 6; not created yet)
 infra/          Terraform (planned, Phase 6; not created yet)
@@ -195,7 +196,7 @@ in `docs/superpowers/plans/` and the durable outcome of each plan is logged in
 
 ## Running locally
 
-Works today (Phases 0 to 2):
+Works today (Phases 0 to 4):
 
 ```bash
 docker compose up -d postgres             # Postgres 16; Kafka is planned, not built
@@ -205,11 +206,13 @@ docker compose up -d postgres             # Postgres 16; Kafka is planned, not b
 ./gradlew :dwe-examples:test --tests '*Phase2ExitTest'   # Phase 2 exits and the worker and server kill tests
 ```
 
-Planned, does not exist yet:
-
 ```bash
-./gradlew :dwe-sim:run --args="--seed 42 --workflows 10000 --kill-rate 0.05"   # Phase 4
+./gradlew :dwe-sim:sim --args="--seed 42 --workflows 1000 --servers 2 --shards 3 --faults all"   # the simulation; a failure prints a `reproduce:` line
+./gradlew :dwe-examples:test --tests '*ChaosUnderCheckTest'   # real processes; CHAOS_SEED=<n> reruns a printed script
+./gradlew :dwe-sim:recordHistories   # rewrites the committed replay fixtures (by hand, never in the test run)
 ```
+
+10,000 workflows take about 15 minutes on the machine named above (`--workflows 10000`).
 
 ## Non-goals
 

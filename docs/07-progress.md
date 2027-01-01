@@ -90,7 +90,7 @@ Rules:
 - [x] Counting downstream keyed by idempotency key (`InvariantCheckersTest` I2 cases; `ChaosUnderCheckTest` reads the same check over the real downstream)
 - [x] Seed-reproducible failure output (`PlantedBugReproducesFromItsSeedTest`, `MainArgumentsTest`)
 - [x] Replay-compatibility fixtures in CI (`ReplayCompatibilityTest`, `RecordingIsDeterministicTest`)
-- [ ] **Exit: 10k workflows, random kills, 0 violations** — measured by runs, not by a test (four runs of 10,000 workflows, 0 violations: entry "STOP S4" below), so left unticked until you decide a run counts
+- [ ] **Exit: 10k workflows, random kills, 0 violations** — left unticked on purpose: a run proves it, not a named test. Measured runs beside it (2027-01-01, Apple M4, 2 servers x 3 shards, one JVM): seeds 1, 2, 3 with all faults: 10,092, 10,088 and 10,108 runs, 902.8, 922.5 and 915.0 s, 0 violations, quiescent; seed 4 without CLOCK_SKEW, OWNER_DROP and STALE_CONTEXT: 10,105 runs, 867.3 s, 0 violations, quiescent (entry "STOP S4")
 
 ### Phase 5 — Scale
 - [ ] Sticky cache + sticky task queues
@@ -113,6 +113,14 @@ Rules:
 ---
 
 ## Log
+
+## 2027-01-01 — Phase 4 close-out (CI and nightly not yet run)
+
+- **Push state:** asked to confirm origin/main equals local: it does not. `git ls-remote origin` says `refs/heads/main` is `32a45a3`; local `main` is `a694491`, 31 commits ahead. So no CI run exists for S0-S4 and `chaos.yml` is not on GitHub (it cannot be dispatched until it is). The last CI run on record (commit `32a45a3`, 2026-12-31) took 10 m 35 s. Nothing was pushed from here.
+- **`ChaosUnderCheckTest`, five runs in a row on the committed version** (`a694491`, default seed 20270101, no retries): 5 of 5 green, 68.4, 66.2, 66.2, 66.4, 66.7 s (`gradlew` wall time, including the server jar and container start), 0 violations each; downstream calls 24, 24, 24, 23, 24 (the one-call difference is the timing that the seed does not fix).
+- **What `--trace true` costs** (the nightly passes it; local 10,000 runs did not), seed 1, 2,014 runs, 2x3, all faults, Apple M4: 61.1 s without, 61.7 s with (+1 %); console output 0.30 MB without, 3.12 MB with (56,867 trace lines, one per step). At 10,000 workflows that is about 15 MB and about 285,000 retained strings: not a problem, so the flag stays. It is uploaded only on failure. Not measured on a GitHub runner.
+- **Stale statements removed** from README and `docs/08-interview-notes.md`: "behaviour under random kills is Phase 4" (README), `dwe-sim` "planned, not created yet", the planned `--kill-rate` command, "Works today (Phases 0 to 2)", the Phase 3 and Phase 4 `[TARGET]` tags on the fence, the chaos-suite gap and two resume bullets (now measured numbers with the machine).
+- The "10k workflows" box in Phase 4 stays unticked, with the four measured runs written beside it.
 
 ## 2027-01-01 — STOP S4: incremental sampler, the 10,000-workflow runs, real-process chaos, nightly workflow, docs
 
