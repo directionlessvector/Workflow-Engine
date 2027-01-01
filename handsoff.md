@@ -20,6 +20,10 @@ Phases 0 to 4 are built and accepted. Phase 5 (sticky cache, `ContinueAsNew`, ba
 - Real processes: `ChaosUnderCheckTest` (2 servers, 2 workers, `ChaosScript` seeded by `CHAOS_SEED`, default 20270101). The seed fixes the script, not the timing. I5 and O1 are not available there.
 - ADRs from this phase: 028, 029 (sim), 030 (event-time clamp), 031 (timer rescan, the lost-timer bug), 032 (graphify-out untracked).
 
+## Crash-recovery demo (2027-01-01, committed, not pushed)
+
+`./demo/crash-recovery.sh` (Docker + JDK 21): kills a worker, then the server, mid-workflow (`FulfilmentWorkflow`, `DemoDownstream`); asserts completion, steps 1 and 3 once, step 2 same key and one effect. 5 of 5 fresh-clone runs pass, about 32 s each; scenario 2 always took the two-call path (restarted server refused the late report, 503). Break-once and deadline paths verified to exit 1. README top rewritten (demo, Mermaid, measured results, not built). Details: `docs/07-progress.md`, plan `docs/superpowers/plans/2027-01-01-crash-recovery-demo.md`.
+
 ## Known, not fixed
 - The 10,000-run cost is still superlinear (85 to 91 ms/run locally against 27 to 31 at 500 to 2,000). About 64 % of the time is outside the profiled steps; the probable cause is the checkers over each mid-run sample (`noLostWorkflow`, `singleLiveRun` filter all outbox and timer rows once per running run). Not measured, not optimised.
 - `timer-rescan-disabled` is masked by CLOCK_SKEW, OWNER_DROP and STALE_CONTEXT; `attempt-check-removed` is masked by another check and never caught. Only `stale-attempt-accepted` is an in-test regression plant; the other plants run from `plant.py`.

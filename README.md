@@ -9,7 +9,7 @@ Completed steps are replayed from the log and not re-run; the step that was in f
 
 ## See it survive a crash
 
-Needs Docker and a JDK 21 (the script finds it through `JAVA_HOME` or `/usr/libexec/java_home -v 21` and says so if it cannot). From a fresh clone:
+Needs Docker, `curl`, `jq` and a JDK 21 (the script finds it through `JAVA_HOME` or `/usr/libexec/java_home -v 21` and says so if it cannot). From a fresh clone:
 
 ```bash
 ./demo/crash-recovery.sh
@@ -21,7 +21,7 @@ worker, and waits for completion. **Scenario 2** does the same to the server (re
 prints the history and what the outside world saw, and exits non-zero unless: the workflow completed once; steps 1 and 3 ran exactly once;
 step 2's attempts carried the same idempotency key; and step 2's effect was applied once. It stops only the processes it started, by PID.
 
-Excerpt of a real run (run 5 of 5; `...` marks elided history lines; the script prints all of it):
+Excerpt of a real run (a run of the final script; `...` marks elided history lines; the script prints all of it):
 
 ```text
 java:   /opt/homebrew/Cellar/openjdk@21/21.0.10/libexec/openjdk.jdk/Contents/Home/bin/java (openjdk version "21.0.10" 2026-01-20)
@@ -30,41 +30,41 @@ host:   Darwin arm64, logs in $TMPDIR/dwe-demo.XXXXXX
 == Build (server jar, worker classpath)
 
 == Postgres
-postgres:16 in container dwe-demo-7179-28471 on 127.0.0.1:53230
+postgres:16 in container dwe-demo-53215-3471 on 127.0.0.1:58681
 
 == Scenario 1: SIGKILL the worker while step 2 of 3 (reserve-stock) is in flight
-server #1 started, pid 7319, lease-ttl=8s
-worker A started, pid 7510
-workflow demo-worker-kill started, run 0be9eed2-5192-4902-aff0-24fcd1e4b22b
+server #1 started, pid 53434, lease-ttl=8s
+worker A started, pid 53551
+workflow demo-worker-kill started, run a27e3318-8cc6-49bd-8478-a176cd2877b5
   ok    steps completed before the kill (payment) (= 1)
   ok    workflow still running before the kill (= 0)
   ok    step 2 calls before the kill (in flight, held) (= 1)
-SIGKILL -> worker A (pid 7510): dead
-worker B started, pid 7543
-workflow COMPLETED 9s after scenario start (startToClose 5 s had to expire first)
+SIGKILL -> worker A (pid 53551): dead
+worker B started, pid 53584
+workflow COMPLETED 8s after scenario start (startToClose 5 s had to expire first)
 
-history of demo-worker-kill (run 0be9eed2-5192-4902-aff0-24fcd1e4b22b):
+history of demo-worker-kill (run a27e3318-8cc6-49bd-8478-a176cd2877b5):
   ...
-  5   ActivityTaskScheduled       takePayment
-  6   ActivityTaskStarted         attempt 1         for #5   by A
-  7   ActivityTaskCompleted       for #5
-  8   WorkflowTaskScheduled
-  9   WorkflowTaskStarted         for #8            by A
-  10  WorkflowTaskCompleted       for #8
-  11  ActivityTaskScheduled       reserveStock
-  12  ActivityTaskStarted         attempt 2         for #11  by B
-  13  ActivityTaskCompleted       for #11
+  5   ActivityTaskScheduled       takePayment       -          -        -
+  6   ActivityTaskStarted         -                 attempt 1  for #5   by A
+  7   ActivityTaskCompleted       -                 -          for #5   -
+  8   WorkflowTaskScheduled       -                 -          -        -
+  9   WorkflowTaskStarted         -                 -          for #8   by A
+  10  WorkflowTaskCompleted       -                 -          for #8   -
+  11  ActivityTaskScheduled       reserveStock      -          -        -
+  12  ActivityTaskStarted         -                 attempt 2  for #11  by B
+  13  ActivityTaskCompleted       -                 -          for #11  -
   ...
 
 what the outside world saw (path, idempotency key, attempt):
-  /take-payment 0be9eed2-5192-4902-aff0-24fcd1e4b22b:5 1
-  /reserve-stock 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11 1
-  /reserve-stock 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11 2
-  /send-confirmation 0be9eed2-5192-4902-aff0-24fcd1e4b22b:17 1
+  /take-payment a27e3318-8cc6-49bd-8478-a176cd2877b5:5 1
+  /reserve-stock a27e3318-8cc6-49bd-8478-a176cd2877b5:11 1
+  /reserve-stock a27e3318-8cc6-49bd-8478-a176cd2877b5:11 2
+  /send-confirmation a27e3318-8cc6-49bd-8478-a176cd2877b5:17 1
 effects applied (deduplicated by key):
-  /take-payment 0be9eed2-5192-4902-aff0-24fcd1e4b22b:5
-  /reserve-stock 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11
-  /send-confirmation 0be9eed2-5192-4902-aff0-24fcd1e4b22b:17
+  /take-payment a27e3318-8cc6-49bd-8478-a176cd2877b5:5
+  /reserve-stock a27e3318-8cc6-49bd-8478-a176cd2877b5:11
+  /send-confirmation a27e3318-8cc6-49bd-8478-a176cd2877b5:17
 
 checks:
   ok    workflow completed exactly once (= 1)
@@ -75,32 +75,33 @@ checks:
   ok    step 2 (reserve-stock) effects applied (= 1)
   ok    step 2 distinct idempotency keys across its attempts (= 1)
   ok    step 2 calls (attempt 1 killed in flight + attempt 2 on worker B) (= 2)
-interrupted step keys: 1 -> 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11 2 -> 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11
+  ok    interrupted step attempts seen by the outside world (1 and 2) (= 1 2)
+interrupted step keys: 1 -> a27e3318-8cc6-49bd-8478-a176cd2877b5:11 2 -> a27e3318-8cc6-49bd-8478-a176cd2877b5:11
 
 == Scenario 2: SIGKILL the server while step 2 of 3 (reserve-stock) is in flight
-SIGKILL -> worker B (scenario 1 is over) (pid 7543): dead
-worker C started, pid 7986
-workflow demo-server-kill started, run dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8
+SIGKILL -> worker B (scenario 1 is over) (pid 53584): dead
+worker C started, pid 54081
+workflow demo-server-kill started, run 4f4c4cfd-7cae-478f-be23-c17f91bade1e
   ok    steps completed before the kill (payment) (= 1)
   ok    workflow still running before the kill (= 0)
   ok    step 2 calls before the kill (in flight, held) (= 1)
-SIGKILL -> server #1 (pid 7319): dead
-server #2 started, pid 8833, lease-ttl=8s
+SIGKILL -> server #1 (pid 53434): dead
+server #2 started, pid 54992, lease-ttl=8s
 released the held call: attempt 1 now answers, with server #2 up and the shard lease (8s) possibly not yet taken over
 workflow COMPLETED 21s after scenario start
 
-history of demo-server-kill (run dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8):
+history of demo-server-kill (run 4f4c4cfd-7cae-478f-be23-c17f91bade1e):
   ...
 
 what the outside world saw (path, idempotency key, attempt):
-  /take-payment dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:6 1
-  /reserve-stock dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:12 1
-  /reserve-stock dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:12 2
-  /send-confirmation dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:18 1
+  /take-payment 4f4c4cfd-7cae-478f-be23-c17f91bade1e:6 1
+  /reserve-stock 4f4c4cfd-7cae-478f-be23-c17f91bade1e:12 1
+  /reserve-stock 4f4c4cfd-7cae-478f-be23-c17f91bade1e:12 2
+  /send-confirmation 4f4c4cfd-7cae-478f-be23-c17f91bade1e:18 1
 effects applied (deduplicated by key):
-  /take-payment dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:6
-  /reserve-stock dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:12
-  /send-confirmation dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:18
+  /take-payment 4f4c4cfd-7cae-478f-be23-c17f91bade1e:6
+  /reserve-stock 4f4c4cfd-7cae-478f-be23-c17f91bade1e:12
+  /send-confirmation 4f4c4cfd-7cae-478f-be23-c17f91bade1e:18
 
 checks:
   ok    workflow completed exactly once (= 1)
@@ -114,7 +115,7 @@ step 2 ran twice. Why: worker C's report of attempt 1's result was refused by se
 so attempt 1 was never recorded; startToClose (5 s) expired and attempt 2 re-ran with the same key, applied once by the outside world
 
 == RESULT: PASS
-21 checks passed. scenario 1: 9s, scenario 2: 21s, total 32s (includes build and Postgres start).
+22 checks passed. scenario 1: 8s, scenario 2: 21s, total 31s (includes build and Postgres start).
 ```
 
 The outside world applies an effect once per idempotency key, as a payment API would. Activities are at-least-once: the interrupted step
@@ -160,11 +161,11 @@ Machine for every number: Apple M4, 10 cores, 16 GB, macOS (Darwin 24.5), Java 2
 
 | What | Result | Run conditions |
 |---|---|---|
-| Crash-recovery demo | 5 of 5 runs pass, 21 checks each; total 32 to 33 s (scenario 1: 8 to 9 s, scenario 2: 21 to 22 s), including the build | each run from a fresh `git clone` of this repository; Gradle cache and the `postgres:16` image already present; scenario 2 took the two-call path in 5 of 5 runs |
+| Crash-recovery demo | 5 of 5 runs pass (21 checks) on the script as first reviewed, then 3 of 3 (22 checks) after review fixes; total 31 to 33 s (scenario 1: 8 to 9 s, scenario 2: 21 to 22 s), including the build | the first 5 from a fresh `git clone` of this repository, the last 3 from the working tree; Gradle cache and the `postgres:16` image already present; scenario 2 took the two-call path in 5 of 5 runs |
 | Demo does not pass vacuously | exits 1 when the downstream does not deduplicate (`DEMO_DOWNSTREAM_ARGS=--dedupe=false`), and exits 1 with logs when a workflow does not complete in time (`DEMO_COMPLETE_DEADLINE=2`) | one run each |
 | Deterministic simulation | four runs of 10,000 workflows, 2 servers x 3 shards, 40,393 workflow runs, about 1.1 million driver steps, 67,209 injected faults in the three all-fault runs, **0 violations**, every run quiescent | about 15 minutes each (85.8 to 91.4 ms per workflow); three with all seven fault kinds, one without clock skew and the two takeover faults |
 | Real-process chaos | 2 servers and 2 workers under seeded SIGKILL, SIGSTOP, SIGCONT and restart, 12 workflows: I1, I3, I4, I6, I7 and I2 hold | 5 of 5 runs, 51 s each on the first script, 66 to 68 s on the committed one |
-| Test suite | 635 tests, 0 failed, 1 skipped | 12 m 11 s locally; CI (GitHub) 14 m 38 s |
+| Test suite | 640 tests, 0 failed, 1 skipped (635 with the demo's 5 tests; the run below was 11 m 17 s) | locally 12 m 11 s at 635 tests and 11 m 17 s at 640 (`clean test`); CI (GitHub) 14 m 38 s at 635 |
 | Shard reload | 3.0, 3.7 and 3.5 ms p99 over 200 reloads of 1,000 executions | local container |
 | Workflows/sec, activities/sec, p99 schedule-to-start, replay cost per 1k events | `TBD` | Phase 6, not measured |
 

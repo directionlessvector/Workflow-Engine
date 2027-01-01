@@ -894,3 +894,5 @@ Next:
 - One history artefact seen in every scenario-2 run: a `WorkflowTaskTimedOut` for a task that worker B's abandoned long poll was handed after B was killed. Expected (ADR-006 retries forever), not a bug.
 
 **Not claimed.** Nothing about the once-path of scenario 2. The demo's idempotency is the downstream's deduplication, not an engine guarantee.
+
+**Review fixes and final verification.** Reviewer (read-only subagent) found no invariant or write-path issue. Fixed: README now names `curl` and `jq`; empty history columns print `-` (columns misaligned otherwise); the failing line number in the EXIT trap; an empty `docker port` is a clear failure; scenario 1 now also asserts the two attempts are 1 and 2 (22 checks). After the fixes: 3 of 3 runs pass, 31 to 32 s (scenario 1: 8 to 9 s, scenario 2: 21 s). Final `./gradlew clean test --no-daemon`: 640 tests, 0 failed, 1 skipped (PlantSweep), BUILD SUCCESSFUL in 11 m 17 s. Possible flake noted, not seen: on a slow machine scenario 2 needs the restarted server and lease takeover within the completion deadline (120 s; measured 21 s).

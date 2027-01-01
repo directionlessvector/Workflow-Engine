@@ -25,7 +25,8 @@ dump_logs() {
   for f in "$LOGS"/*.log; do [ -f "$f" ] || continue; say "---- tail of $(basename "$f") ----"; tail -n 25 "$f" || true; done
 }
 fail() { say ""; say "FAIL: $*"; dump_logs; exit 1; }
-trap 'rc=$?; [ $rc -ne 0 ] && [ -z "${FAILED_SAID:-}" ] && { say "FAIL: command failed (line $LINENO)"; dump_logs; }; cleanup; exit $rc' EXIT
+trap 'FAILED_LINE=$LINENO' ERR
+trap 'rc=$?; [ $rc -ne 0 ] && [ -z "${FAILED_SAID:-}" ] && { say "FAIL: command failed (line ${FAILED_LINE:-?})"; dump_logs; }; cleanup; exit $rc' EXIT
 
 alive() { kill -0 "$1" 2>/dev/null; }
 cleanup() {
@@ -86,6 +87,7 @@ CONTAINER="dwe-demo-$$-$RANDOM"
 docker run -d --rm --name "$CONTAINER" -e POSTGRES_DB=dwe -e POSTGRES_USER=dwe -e POSTGRES_PASSWORD=dwe \
   -p 127.0.0.1::5432 postgres:16 >"$LOGS/postgres-id.log" 2>&1 || { FAILED_SAID=1; fail "docker run failed"; }
 PGPORT="$(docker port "$CONTAINER" 5432/tcp | head -1 | sed 's/.*://')"
+[ -n "$PGPORT" ] || { FAILED_SAID=1; fail "docker did not report a host port for the Postgres container"; }
 pg_ready() { docker exec "$CONTAINER" pg_isready -h 127.0.0.1 -U dwe -d dwe >/dev/null 2>&1; }
 wait_for "postgres to accept TCP connections" 90 pg_ready
 say "postgres:16 in container $CONTAINER on 127.0.0.1:$PGPORT"
@@ -140,8 +142,8 @@ closed_other() { history_json "$1" "$2" 2>/dev/null | jq -e '[.events[]|select(.
 count_type() { history_json "$1" "$2" | jq "[.events[]|select(.type==\"$3\")]|length"; }
 print_history() {
   say ""; say "history of $1 (run $2):"
-  history_json "$1" "$2" | jq -r '.events[] | [.eventId, .type, (.activityType // ""), (if .attempt then "attempt \(.attempt)" else "" end),
-      (if .scheduledEventId then "for #\(.scheduledEventId)" else "" end), (if .workerId then "by \(.workerId)" else "" end)] | @tsv' \
+  history_json "$1" "$2" | jq -r '.events[] | [.eventId, .type, (.activityType // "-"), (if .attempt then "attempt \(.attempt)" else "-" end),
+      (if .scheduledEventId then "for #\(.scheduledEventId)" else "-" end), (if .workerId then "by \(.workerId)" else "-" end)] | @tsv' \
     | column -t -s "$(printf '\t')" | sed 's/^/  /'
 }
 calls() { curl -fs "$DS_URL/__calls"; }
@@ -195,6 +197,7 @@ print_history demo-worker-kill "$RUN1"; print_world
 say ""; say "checks:"
 verify_common demo-worker-kill "$RUN1"
 check "step 2 calls (attempt 1 killed in flight + attempt 2 on worker B)" 2 "$(n_calls /reserve-stock)"
+check "interrupted step attempts seen by the outside world (1 and 2)" "1 2" "$(calls | grep '^/reserve-stock ' | awk '{print $3}' | paste -sd' ' -)"
 say "interrupted step keys: $(calls | grep '^/reserve-stock ' | awk '{print $3" -> "$2}' | paste -sd' ' -)"
 S1_TIME=$((SECONDS - S1))
 
