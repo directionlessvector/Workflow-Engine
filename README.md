@@ -5,15 +5,12 @@ A from-scratch durable execution engine in Java — a minimal, honest Temporal.
 It is being built to run multi-step business processes so they finish correctly even
 when servers crash, restart, or time out halfway through.
 
-> **Status (2026-12-30).** Phases 0, 1 and 2 are built, and their exit criteria pass against real
-> processes (the server's jar, workers, a Postgres container, SIGKILL). A workflow survives a worker
-> killed between activities, in the middle of an activity, or during a five-second sleep, and a server
-> killed with an activity retry and a timer pending. Non-deterministic workflow code is detected without
-> corrupting history, activity retries use one idempotency key on every attempt, and a workflow task that
-> keeps failing retries with growing backoff until the code is fixed. Not built: multiple shards and
-> failover (Phase 3), the chaos and simulation suite (Phase 4), `ContinueAsNew`, rate limits and the sticky
-> cache (Phase 5), load results and the AWS deployment (Phase 6), Kafka. Every number on this page is
-> `TBD` until a run produces it. See [Status](#status).
+> **Status (2027-01-01).** Phases 0 to 4 are built. The engine survives killed workers and servers, frozen
+> owners and split brains against real processes, and a deterministic simulation drives the real engine over a
+> real PostgreSQL through 10,000-workflow runs under seven kinds of injected faults with seven invariants checked
+> (0 violations in four runs; numbers and the machine below). Not built: Kafka (deferred, ADR-027), the AWS
+> deployment and Terraform, `ContinueAsNew`, rate limits and the sticky cache (Phase 5), load results (Phase 6).
+> Numbers on this page come from runs on the machine named next to them; where there is none, it is `TBD`.
 
 **Stack:** Java 21 · Spring Boot 3 · PostgreSQL (built) · Kafka (planned; deferred from Phase 3, not cut: ADR-027) · AWS (ECS, MSK, RDS, S3) and Terraform (planned, Phase 6, on the cut list)
 
@@ -104,8 +101,8 @@ random kills is Phase 4.
 | 0 | Skeleton + schema | done (2026-12-29) |
 | 1 | Single-shard core loop | done (2026-12-29); gaps in docs/07-progress.md |
 | 2 | Determinism + idempotency | done (2026-12-30); gaps in docs/07-progress.md |
-| 3 | Sharding, leases, fencing | not started |
-| 4 | Chaos + deterministic simulation | not started |
+| 3 | Sharding, leases, fencing | done (2026-12-30); Kafka deferred (ADR-027) |
+| 4 | Chaos + deterministic simulation | done (2027-01-01); see [Simulation and chaos](#simulation-and-chaos) |
 | 5 | Scale: sticky cache, continueAsNew, backpressure | not started |
 | 6 | AWS deploy + load results | not started |
 
@@ -116,14 +113,46 @@ See [docs/04-phases.md](docs/04-phases.md) for exit criteria and
 
 ## Headline results
 
-> Fill these in from real runs. Empty numbers are worse than no numbers.
+Machine for every number below: Apple M4, 10 cores, 16 GB, macOS, Java 21, PostgreSQL 16 in a Docker container, everything on one host. Nothing here was measured on AWS or under load.
 
-- Workflows started/sec: `TBD`
-- Activities executed/sec: `TBD`
-- p99 schedule-to-start latency at saturation: `TBD`
-- Chaos run: `TBD` workflows, `TBD` induced kills, `TBD` duplicate effects, `TBD` lost workflows
+- Workflows started/sec: `TBD` (Phase 6)
+- Activities executed/sec: `TBD` (Phase 6)
+- p99 schedule-to-start latency at saturation: `TBD` (Phase 6)
+- Simulation: four runs of 10,000 workflows on 2 servers x 3 shards (three with all seven fault kinds, one without clock skew and the two takeover faults): 40,393 workflow runs, about 1.1 million driver steps, 67,209 injected faults in the three all-fault runs alone, **0 violations**, every run quiescent; about 15 minutes each (85.8 to 91.4 ms per workflow).
+- Real processes: 2 server and 2 worker processes under a seeded script of SIGKILL, SIGSTOP, SIGCONT and restart, 12 workflows in flight: invariants I1, I3, I4, I6, I7 and I2 hold, 5 of 5 runs, about 51 s each.
 - Replay cost: `TBD` ms per 1k history events
-- Shard failover recovery: `TBD` ms p99
+- Shard reload (p99 over 200 reloads of 1,000 executions, local container): 3.0, 3.7 and 3.5 ms
+
+---
+
+## Simulation and chaos
+
+Two layers, each with a job the other cannot do.
+
+**The simulation (`dwe-sim`).** One driver thread, a seeded random source and a virtual clock per server, calling the real service classes over a real PostgreSQL. Seven fault kinds: a duplicated task, a commit that succeeds and then throws, a killed worker (five crash points), a partitioned worker, a server that drops its shards between operations, a stale shard context, and clock skew between servers. After every run (and every 50 steps, for the two properties that hold only for an instant) checkers read the database: I1 exactly one terminal event, I2 an effect once per idempotency key, I3 well-formed history, I4 no lost workflow, I5 fencing soundness over the writes that committed, I6 event time never goes back, I7 one live run per workflow id, and O1 the exact outcome a seeded plan predicts. A seed reproduces a run exactly (same history fingerprint and trace hash); a failing seed prints a `reproduce:` line with every option. Each checker has a planted bug (`dwe-sim/tools/plant.py`) that turns it red.
+
+**Real processes (`ChaosUnderCheckTest`).** Server and worker processes, SIGKILL and SIGSTOP, a Postgres container. The same checkers read the container's database after it settles (I1, I3, I4, I6, I7, and I2 over the downstream's calls). I5 is not available there. The seed fixes the **script**, not the timing: a failing run is reproducible as a script, not as a run.
+
+**What a seed does not reproduce**
+
+| Not reproduced | Why | Covered instead by |
+|---|---|---|
+| Thread interleavings inside the engine (matching, the scan against pollers, shard forwarding retries) | one driver thread | targeted concurrency tests (`TransferScannerTest`, `ForwardDeadlineTest`, `DoubleFireTest`) |
+| Postgres lock waits and the exact moment a lease expires relative to an open transaction | two live connections at once cannot be serialised on one thread | `ShardFencingTest`, `RenewNotBlockedByWriteTest`, `SplitBrainTest`, `FrozenOwnerTest` |
+| HTTP, forwarding, topology, the SDK worker poll loops | the sim calls the service beans in process | `ForwardingTest`, `TopologyPollingTest`, `TwoServerTest`, `ChaosUnderCheckTest` |
+| Wall-clock durations and database-stamped times | not part of any invariant | excluded from the fingerprint |
+| Timing of a real-process run | the scheduler decides it | only the script is seeded |
+
+**What is not built or not tested**
+
+- Kafka task transfer (deferred, ADR-027): the outbox scan is the delivery path. AWS, Terraform, the load tests and their numbers.
+- A network partition between a server and the database: the fault set partitions a worker from a server, not a server from Postgres.
+- Clock skew that times out a held task early: a skew fault never moves a server past a held activity's deadline (turned backwards by the driver), so an early activity timeout costing an attempt is not tested. Only user timers fire early, and that is observed, never asserted (ADR-030).
+- Skew larger than 5 s, a stopped clock, and skew between a server and the database.
+- I5 and O1 in the real-process run.
+- The nightly workflow (`.github/workflows/chaos.yml`) has not been run on GitHub.
+
+**A bug the simulation found: the lost timer (ADR-031).** Fault `COMMIT_EXC` (a commit that succeeds and then throws) on seed 1 of 20 workflows left 12 of 20 runs stuck: a workflow-task or activity poll whose response was lost left a started task with its timeout row in `timer_tasks`, an empty timer heap and an empty outbox, so nothing would ever time it out (I1 and O1 red; I4 green because the row existed). Cause: the services push to memory (`matching.push`, `timers.schedule`) only after the store call returns normally; an outbox row has a periodic scan that finds it again, but a timer row was re-read only when a shard was adopted. Production exposure: a connection that drops after PostgreSQL applied the commit. Fix: a fenced-free periodic rescan (`TimerRescanner`) reads overdue timer rows and schedules the ones the heap does not hold; firing a timer twice is harmless for every kind (`DoubleFireTest`). No write path or fence changed.
 
 ---
 

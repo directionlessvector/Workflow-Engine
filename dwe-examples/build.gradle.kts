@@ -4,6 +4,8 @@
 dependencies {
     implementation(project(":dwe-sdk"))
 
+    // The chaos test reads the container's database with the sim's checkers (S4.2). Test scope only: dwe-examples main still sees the SDK alone.
+    testImplementation(project(":dwe-sim"))
     testImplementation("org.testcontainers:junit-jupiter")
     testImplementation("org.testcontainers:postgresql")
     testRuntimeOnly("org.postgresql:postgresql")

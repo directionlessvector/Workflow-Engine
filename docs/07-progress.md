@@ -84,13 +84,13 @@ Rules:
 - [x] **Exit 3 as amended by ADR-027: a lost delivery path loses no tasks, the scan recovers them** (`TransferScannerTest.aTaskWhosePushWasLostIsFoundAgainByTheScan`; tasks held only in a killed server's memory are rebuilt by `FailoverCompletesWorkflowsTest`, both victims). Exit 3 as originally worded (broker kill) is **not** met.
 
 ### Phase 4 — Chaos and deterministic simulation
-- [ ] `dwe-sim` harness with seeded clock/scheduler/RNG
-- [ ] Fault injection set (7 kinds)
-- [ ] Invariants I1–I7 asserted
-- [ ] Counting mock downstream keyed by idempotency key
-- [ ] Seed-reproducible failure output
-- [ ] Replay-compatibility fixtures in CI
-- [ ] **Exit: 10k workflows, random kills, 0 violations**
+- [x] `dwe-sim` harness with seeded clock/scheduler/RNG (`SeedReproducesTest`, `DriverSeedTest`, `RealTimeIndependenceTest`)
+- [x] Fault injection set (7 kinds) (`FaultInjectionTest`, `ClockSkewTest`; `SmokeRunTest` asserts every enabled kind fires)
+- [x] Invariants I1-I7 asserted (`InvariantCheckersTest`, `I4PerActivityTest`, `RecorderCheckersTest`, `OutcomeAttemptsTest`: each with corrupt-data cases; the planted bugs in `dwe-sim/tools/plant.py` show each one catching a real break)
+- [x] Counting downstream keyed by idempotency key (`InvariantCheckersTest` I2 cases; `ChaosUnderCheckTest` reads the same check over the real downstream)
+- [x] Seed-reproducible failure output (`PlantedBugReproducesFromItsSeedTest`, `MainArgumentsTest`)
+- [x] Replay-compatibility fixtures in CI (`ReplayCompatibilityTest`, `RecordingIsDeterministicTest`)
+- [ ] **Exit: 10k workflows, random kills, 0 violations** — measured by runs, not by a test (four runs of 10,000 workflows, 0 violations: entry "STOP S4" below), so left unticked until you decide a run counts
 
 ### Phase 5 — Scale
 - [ ] Sticky cache + sticky task queues
@@ -113,6 +113,30 @@ Rules:
 ---
 
 ## Log
+
+## 2027-01-01 — STOP S4: incremental sampler, the 10,000-workflow runs, real-process chaos, nightly workflow, docs
+
+Machine for every number in this entry: Apple M4, 10 cores, 16 GB, macOS (Darwin 24.5), Java 21, PostgreSQL 16 in a Docker container, everything on one host.
+
+- **S4.1, the sampler made incremental** (your decision at the previous stop). `Snapshot.Running` parses each RUNNING run's history once and then fetches only events after the last cached one (skipping a run whose `next_event_id` has not moved), inside the same REPEATABLE READ transaction, at the same cadence (every 50 steps), with the same checks; closed runs drop out of the cache; a new `Driver` means a new cache. The final full snapshot is unchanged. Proof: `IncrementalSnapshotTest` (incremental equals a fresh full read at every 7th step, seeds 1-4, 60 workflows, 2x3, all faults; red first against a stub, red again with the fetch condition broken); `PinnedRunsUnchangedTest` (fingerprint, trace hash and violations of a clean all-faults seed and of the planted stale-attempt seed, recorded from the code BEFORE the change, equal after); `MidRunI4Test` still green.
+- **Cost per workflow after the change** (seed 1, 2x3, all faults, one JVM): 503 runs 13.8 s = 27.5 ms/run; 1,008 runs 28.9 s = 28.7 ms; 2,014 runs 62.2 s = 30.9 ms (was 30.7, 35.1, 44.3 before). My projection from those three points was about 8 minutes for 10,000; it was wrong: the actual cost kept growing (below).
+- **10,000 workflows, 2 servers x 3 shards, `--faults all`, seeds 1-3, and seed 4 without CLOCK_SKEW, OWNER_DROP and STALE_CONTEXT** (`./gradlew :dwe-sim:sim --args="--seed S --workflows 10000 --servers 2 --shards 3 --faults ... --profile true"`), one run at a time:
+
+| Seed | Faults | Runs | Steps | Wall time in the driver | Completed / failed-by-plan | Violations |
+|---|---|---|---|---|---|---|
+| 1 | all | 10,092 | 268,360 | 902.8 s (89.5 ms/run; `gradlew` 15 m 06 s) | 5,461 / 4,631 | 0 |
+| 2 | all | 10,088 | 267,800 | 922.5 s (91.4 ms/run; 15 m 27 s) | 5,455 / 4,633 | 0 |
+| 3 | all | 10,108 | 264,200 | 915.0 s (90.5 ms/run; 15 m 18 s) | 5,480 / 4,628 | 0 |
+| 4 | COMMIT_EXC, DUP_TASK, PARTITION, WORKER_KILL | 10,105 | 297,200 | 867.3 s (85.8 ms/run; 14 m 31 s) | 4,897 / 5,208 | 0 |
+
+  All four ended quiescent (`Main` prints `ok` only for no violation and quiescent). Injections by kind (from `Main`): seed 1 {CLOCK_SKEW 2,882, COMMIT_EXC 3,261, DUP_TASK 33, OWNER_DROP 2,923, PARTITION 8,228, STALE_CONTEXT 2,834, WORKER_KILL 2,697}; seed 2 {2,848; 3,266; 34; 3,050; 7,568; 2,850; 2,689}; seed 3 {2,832; 3,174; 31; 2,893; 7,617; 2,836; 2,663}; seed 4 {COMMIT_EXC 6,319, DUP_TASK 39, PARTITION 15,094, WORKER_KILL 4,516}. Observed, never asserted: `timer_fired_early_by_skew` 215, 199, 234 (seeds 1-3). Each run took about 15 minutes, over the 15-minute line you set, and was run anyway as you said (limit 25).
+- **Where the time goes at 10,000 (measured, not yet fixed):** the per-step profile accounts for 320 s of seed 1's 903 s (FIRE 68 s, POLL_WT 61, ANSWER_WT 46, POLL_ACT 35, SCAN 33, ANSWER_ACT 27, TAKEOVER 21), so about 580 s (64 %) is outside the profiled steps. Candidates, not measured: `noLostWorkflow` and `singleLiveRun` over the sample (each filters all outbox and timer rows once per running run, so each sample is quadratic in the running set), and the per-sample full reads of the outbox and timer tables. Not optimised further, as you said.
+- **S4.2, `ChaosUnderCheckTest`** (dwe-examples; two server processes, two worker processes, one Postgres container; 12 workflows: keyed, sleeping and always-failing, two of them sleeping 45 s so something is in flight at every step). A seeded script (`ChaosScript`: SIGKILL, SIGSTOP, SIGCONT and restart of servers, kill and restart of workers; at least 8 steps and every kind at least once; never fewer than one serving server or one worker) is printed and then run; each step checks its own effect (process gone, `ps` state T, state not T, healthy again) and that at least one workflow is running when it hits. Afterwards everything is brought back, the database settles, and `Checks` (dwe-sim, a JDBC URL in) runs I1, I3, I4, I6, I7 over the container's database; I2 runs over the calls the downstream saw (keyed activities only: the other activities do not send their key). **I5 is not available** (it needs the recorder of committed writes, which lives in the sim's process) and O1 is not (no plan). **The seed fixes the script, not the timing**: a failure reproduces as a script, not as a run.
+  - Five runs in a row, default seed 20270101: 5 of 5 green, 51.85, 51.25, 51.21, 51.17, 51.61 s each (`gradlew`, including the server jar and container start), violations 0, 24 downstream calls each. No retries. Only that one seed was run five times; other seeds are what the nightly job is for.
+  - Break it once: `ShardManager.adopt` loading no timers on a takeover, with the rescan left on: NOT caught (0 violations): the ADR-031 rescan finds the rows again, a second line of defence. With the rescan also off (`CHAOS_SERVER_ARGS=--dwe.timer.rescan-enabled=false`): 4 sleeping workflows never close, **I1 fires four times** (`still RUNNING at quiescence`) and the wait for quiescence times out after 3 m 20 s. Restored; `git status` of dwe-server clean.
+  - Added to `clean test`: about 45 s (measured in the final run, below). Under the 2-minute line, so it stays in the push suite.
+- **S4.3:** `.github/workflows/chaos.yml` (schedule 02:00 UTC plus `workflow_dispatch`; seeds derived from the date and run number, printed in the job summary, and passed back in through the dispatch inputs; the sim job is a matrix of all faults and of the no-skew-no-takeover set; trace and logs uploaded on failure). **I could not run it here**: it has not run on GitHub. `README.md` and `docs/08-interview-notes.md` carry measured numbers with their machine, the "not reproduced" table, what is not built, and the lost-timer story.
+- No dwe-server source changed (the timer-reload mutation was restored).
 
 ## 2027-01-01 — S4 stopped at S4.1: the 10,000-workflow run would take about 20 minutes, and the cause is the mid-run sampler
 

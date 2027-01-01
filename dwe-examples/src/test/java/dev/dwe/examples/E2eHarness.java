@@ -149,6 +149,33 @@ final class E2eHarness implements AutoCloseable {
         serverProcesses.get(index).waitFor();
     }
 
+    /** Whether server {@code index}'s process is running (a killed or never-started one is not). */
+    boolean serverAlive(int index) {
+        Process p = serverProcesses.get(index);
+        return p != null && p.isAlive();
+    }
+
+    /** The OS state letters of server {@code index}'s process, from {@code ps -o stat=} ("T" is stopped by SIGSTOP). Empty if it is gone. */
+    String serverProcessState(int index) throws Exception {
+        Process p = new ProcessBuilder("ps", "-o", "stat=", "-p", Long.toString(serverProcesses.get(index).pid())).start();
+        String out = new String(p.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim();
+        p.waitFor();
+        return out;
+    }
+
+    /** The container's database, for checkers that read it directly. */
+    String jdbcUrl() {
+        return postgres.getJdbcUrl();
+    }
+
+    String dbUser() {
+        return postgres.getUsername();
+    }
+
+    String dbPassword() {
+        return postgres.getPassword();
+    }
+
     /** SIGSTOP: the process is frozen exactly where it is, sockets and database connections open. */
     void freezeServer(int index) throws Exception {
         signal("STOP", serverProcesses.get(index).pid());

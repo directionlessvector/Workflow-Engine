@@ -1,0 +1,99 @@
+name: Chaos
+
+# Nightly: the long simulation runs and the real-process chaos test, with seeds that differ from night to night.
+# Every seed is printed at the top of each job (and in the job summary) and can be passed back in through
+# workflow_dispatch to run exactly that script again. A failing sim run prints its `reproduce:` line; a failing chaos
+# run prints its script. The simulation is reproducible from its seed; the chaos run is only its SCRIPT (timing is not).
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Seed for the simulation runs (empty: one derived from the run number and date)"
+        required: false
+      chaos_seed:
+        description: "Seed for the real-process chaos script (empty: derived like the above)"
+        required: false
+      workflows:
+        description: "Workflows per simulation run"
+        required: false
+        default: "10000"
+
+permissions:
+  contents: read
+
+jobs:
+  seeds:
+    runs-on: ubuntu-latest
+    outputs:
+      sim_seed: ${{ steps.pick.outputs.sim_seed }}
+      chaos_seed: ${{ steps.pick.outputs.chaos_seed }}
+    steps:
+      - id: pick
+        run: |
+          base="$(date -u +%Y%m%d)${{ github.run_number }}"
+          sim="${{ github.event.inputs.seed }}"
+          chaos="${{ github.event.inputs.chaos_seed }}"
+          echo "sim_seed=${sim:-$base}" >> "$GITHUB_OUTPUT"
+          echo "chaos_seed=${chaos:-$base}" >> "$GITHUB_OUTPUT"
+          echo "sim seed ${sim:-$base}, chaos seed ${chaos:-$base}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  sim:
+    needs: seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # every fault
+          - name: all-faults
+            faults: all
+          # without the three that hide the lost-timer bug (clock skew, and the two that take a shard from a server)
+          - name: no-skew-no-takeover
+            faults: COMMIT_EXC,DUP_TASK,PARTITION,WORKER_KILL
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Simulation (2 servers x 3 shards)
+        run: |
+          echo "seed=${{ needs.seeds.outputs.sim_seed }} faults=${{ matrix.faults }} workflows=${{ github.event.inputs.workflows || '10000' }}"
+          ./gradlew :dwe-sim:sim --no-daemon --args="--seed ${{ needs.seeds.outputs.sim_seed }} --workflows ${{ github.event.inputs.workflows || '10000' }} --servers 2 --shards 3 --faults ${{ matrix.faults }} --profile true --trace true" > sim-output.txt 2>&1 || { grep -vE "INFO| T " sim-output.txt | tail -80; exit 1; }
+          grep -E "runs in|injected in total|observed in total" sim-output.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the operation trace
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sim-trace-${{ matrix.name }}-${{ needs.seeds.outputs.sim_seed }}
+          path: sim-output.txt
+
+  chaos:
+    needs: seeds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Real-process chaos (2 servers, 2 workers)
+        env:
+          CHAOS_SEED: ${{ needs.seeds.outputs.chaos_seed }}
+        run: ./gradlew :dwe-examples:test --tests '*ChaosUnderCheckTest' --no-daemon -i
+      - name: Upload logs and the printed script
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-${{ needs.seeds.outputs.chaos_seed }}
+          path: |
+            dwe-examples/build/e2e-logs/
+            dwe-examples/build/reports/tests/test/
+            dwe-examples/build/test-results/test/
+          if-no-files-found: ignore

@@ -2,15 +2,16 @@
 
 How to talk about this. The project is only worth what you can explain in the room.
 
-> **Status as of 2026-12-30.** Phases 0, 1 and 2 are built and their exit criteria pass; the
-> claims ledger below says which test proves each one. **Not built or measured:** multiple shards and
-> failover (Phase 3), the chaos and simulation suite (Phase 4), `ContinueAsNew`, rate limits and the
-> sticky cache (Phase 5), load numbers (Phase 6), Kafka and AWS. Every claim that is not yet true carries
-> a **[TARGET · Phase N]** tag naming the phase whose exit criterion will prove it.
+> **Status as of 2027-01-01.** Phases 0 to 4 are built and their exit criteria pass; the claims ledger
+> below says which test or run proves each one. **Not built or measured:** Kafka (deferred, ADR-027), AWS and
+> Terraform, `ContinueAsNew`, rate limits and the sticky cache (Phase 5), load numbers (Phase 6), a network
+> partition between a server and the database, clock skew that times out a held task. Every claim that is not
+> yet true carries a **[TARGET · Phase N]** tag naming the phase whose exit criterion will prove it.
 >
 > **The rule:** do not say a tagged sentence out loud, or put it on a resume, until its
 > tag is gone. Remove a tag only when the named exit criterion passes and the evidence
-> is in `07-progress.md`. Numbers are placeholders (`<N>`) until a real run fills them.
+> is in `07-progress.md`. Every number is from a run on one machine (Apple M4, 10 cores, 16 GB, macOS, Java 21,
+> PostgreSQL 16 in a container, all on one host) and says so; say that with the number.
 
 ## Claims ledger
 
@@ -26,9 +27,10 @@ How to talk about this. The project is only worth what you can explain in the ro
 | A worker killed mid-activity: the downstream is called again with the same key | Phase 2, beyond the exits | **Proven 2026-12-30** by `Phase2ExitTest.exit6`: the call is in flight when the worker is SIGKILLed, start-to-close expires, the retry on another worker calls the downstream again; at least two calls, one distinct key. |
 | A killed server loses neither an activity retry nor a user timer | Phase 2, beyond the exits | **Proven 2026-12-30** by `Phase2ExitTest.exit7`: SIGKILL with both timer rows pending, restart on the same database (after the dead lease lapses), both runs finish; the retry ran as attempt 2. With the startup timer reload removed it goes red. |
 | Timers due at the same instant respect the per-shard limit and none fires early | Phase 5, exit 4 | TBD |
-| A stale shard owner's write is rejected after a pause | Phase 3, exit 1 | TBD |
-| Invariants I1–I7 hold under random kills at `<W>` workflows | Phase 4, exit 1 | TBD |
-| A failure reproduces from its seed | Phase 4, exit 2 | TBD |
+| A stale shard owner's write is rejected after a pause | Phase 3, exit 1 | **Proven 2026-12-30** by `SplitBrainTest` (the write is rejected by the database fence, nothing appended, `SHARD_LOST` logged with both range ids) and `FrozenOwnerTest` (an owner frozen mid-write loses its session within the idle-in-transaction timeout and failover is not blocked). See `07-progress.md` |
+| Invariants I1–I7 hold under random faults at 10,000 workflows | Phase 4, exit 1 | **Measured 2027-01-01 by runs, not by a test:** four runs of 10,000 workflows on 2 servers x 3 shards (three with all seven fault kinds, one without clock skew and the two takeover faults), 40,393 workflow runs, 0 violations, all quiescent, 85.8 to 91.4 ms per workflow, about 15 minutes each, on the M4 machine above; injections by kind in `07-progress.md`. Not 10,000 real processes: one driver thread calling the real services over a real Postgres. Real processes: `ChaosUnderCheckTest` (2 servers, 2 workers, seeded kill/freeze/thaw/restart script, I1, I3, I4, I6, I7 and I2; 5 of 5 green; I5 not available there; timing not reproducible from the seed) |
+| A failure reproduces from its seed | Phase 4, exit 2 | **Proven 2027-01-01** by `PlantedBugReproducesFromItsSeedTest`: a bug planted from outside (a test-only proxy; production code has no switch, `PlantedBugIsTestOnlyTest`), seed 5 fails twice with the same violation text, history fingerprint and trace hash, passes without the bug, and the printed `reproduce:` line, run as printed, fails the same way. Clean seeds are pinned by `PinnedRunsUnchangedTest` |
+| A history a past build stored still replays against today's workflow classes | Phase 4, exit 3 | **Proven 2027-01-01** by `ReplayCompatibilityTest` over five committed histories recorded from the real engine (`:dwe-sim:recordHistories`); swapping two activities in `OrderWorkflowImpl` fails the test naming `order-happy-path.json`. `RecordingIsDeterministicTest` checks a re-recording is byte-identical |
 | A 100,000-iteration loop completes via `ContinueAsNew` | Phase 5, exit 2 | TBD |
 | Throughput and latency figures | Phase 6 (saturation behaviour: Phase 5, exit 3) | TBD |
 
@@ -68,11 +70,8 @@ Then stop. Let them pick the thread.
 
 **Not in the pitch until proven.** These are the sentences that were cut because no test proves them yet:
 
-- A stale shard owner notices after a pause and shuts itself down; lease renewal and failover.
-  **[TARGET · Phase 3, exit 1]**
-- A seeded simulation harness that kills workers and shard owners at random, with `<W>` workflows, `<K>`
-  induced failures and `<V>` invariant violations, and any failure reproducible from its seed.
-  **[TARGET · Phase 4, exits 1–2. The plan is 10,000 workflows and zero violations; those are goals, not results.]**
+- Anything about AWS, Kafka, throughput or latency under load. None of it is built or measured.
+- "10,000 processes killed": the 10,000-workflow runs are a simulation (one driver thread, real services, real Postgres). The real-process test runs 12 workflows.
 
 ---
 
@@ -155,6 +154,14 @@ the time I had, and I'd stand by the prioritisation, but it's the real gap.
 exist yet.]**
 
 ---
+
+### "What did the simulation actually find?"
+
+The lost timer. **How found:** the fault `COMMIT_EXC` makes a commit succeed and then throw, which is what a dropped connection after PostgreSQL applied the commit looks like. On seed 1 with 20 workflows, 12 runs never finished. **Symptom:** a workflow-task or activity poll whose response was lost left a started task whose timeout row was in `timer_tasks` but in no one's memory; the outbox was empty, so no worker had the task and nothing would ever time it out. I1 and O1 went red; I4 stayed green because the row existed, which is a fact about I4 worth saying out loud. **Cause:** the services publish to memory only after the store call returns normally. Outbox rows have a periodic scan that finds them again; timer rows were re-read only when a shard was adopted. **Fix (ADR-031):** a periodic, write-free rescan of overdue timer rows that schedules what the heap does not hold, safe because firing a timer twice is harmless for every kind (`DoubleFireTest`). I audited every other in-memory effect that runs after a store call and found none without a recovery. **What it taught about the tests:** the bug is invisible when the takeover faults (`OWNER_DROP`, `STALE_CONTEXT`) or clock skew are on, because those reload or mask it, so the long runs include one seed without them; and when I skipped the timer reload in the real-process test, it still passed until I also turned the rescan off, which is the rescan doing its job as a second line of defence.
+
+### "How do you know the checkers can fail?"
+
+Each one has a planted bug (`dwe-sim/tools/plant.py` patches the server source, runs a seed search and restores it) or a corrupt-data test. The planted stale-attempt bug is also applied from outside the server (a test-only proxy), so a regression seed runs on every push: `PlantedBugReproducesFromItsSeedTest`. One plant (`attempt-check-removed`) is never caught: another check masks it, and that is recorded, not hidden.
 
 ## Whiteboard sequence
 
