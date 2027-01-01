@@ -6,3 +6,6 @@ out/
 .vscode/
 .DS_Store
 graphify-out/cache/
+
+# graphify output: generated, rebuilt whole on every build (ADR-032)
+graphify-out/

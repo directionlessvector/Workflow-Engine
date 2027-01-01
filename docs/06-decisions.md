@@ -908,3 +908,16 @@ all of them with one mechanism and mirrors ADR-026. *Scheduling before the commi
 **Cost and worst-case delay.** One indexed range read per owned shard per `rescan-interval`; with a healthy heap it returns no rows. Memory: one key per heap entry. A timer whose push was lost fires at most
 `grace + interval` after its fire time (3 s with the defaults) plus `(cycles - 1) x interval` when more than one batch is overdue, and plus the retry delay if its first fire fails. Those are bounds from the configuration, not
 measurements; no timing of the query has been taken (TBD). Timers that were never lost are unaffected: they still fire from the heap on time.
+
+## ADR-032 — graphify-out/ is generated and not committed
+
+**Status:** accepted 2027-01-01.
+
+**Context.** `graphify-out/graph.json` is rewritten whole on every build, so each code change produced a multi-thousand-line diff that hid the real change, and CLAUDE.md told reviewers to ignore it. The graph is a local navigation aid, derivable from the source with `graphify update .`.
+
+**Decision.** `graphify-out/` is removed from the index (`git rm -r --cached`, files stay on disk) and listed in `.gitignore`. Each session rebuilds it locally. CLAUDE.md and README no longer say to commit it.
+
+**Rejected.** Keeping it committed and asking reviewers to skip it: the diff noise still lands in every PR and the file goes stale in a fresh clone anyway.
+
+**Consequence.** A fresh clone has no graph until `graphify update .` is run once.
+

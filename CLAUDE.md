@@ -62,7 +62,7 @@ Rules:
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
 - After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
-- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
+- graphify-out/ is generated and gitignored (ADR-032): it is rebuilt locally with `graphify update .` and never committed.
 
 ### 2a. graphify notes for this repo
 
@@ -201,8 +201,8 @@ Verify with `graphify importers` rather than by reading import blocks.
   marker event.
 - Prefer deleting a half-built feature over leaving it behind a flag.
 - Do not add a dependency without an ADR line saying what it replaced.
-- `graphify-out/graph.json` churns wholesale in diffs. That is expected; do not
-  flag it, and do not propose gitignoring it without an ADR.
+- `graphify-out/` is gitignored (ADR-032), so it does not appear in diffs. Rebuild it
+  with `graphify update .`; do not commit it.
 
 ## 8. Current focus
 

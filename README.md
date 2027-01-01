@@ -152,7 +152,7 @@ dwe-sim/        deterministic simulation harness (planned, Phase 4; not created 
 dwe-examples/   order-fulfilment demo workflow, worker main, end-to-end tests
 dwe-loadtest/   k6 / Gatling scripts (planned, Phase 6; not created yet)
 infra/          Terraform (planned, Phase 6; not created yet)
-graphify-out/   knowledge graph (generated; rebuilt whole, large diffs expected)
+graphify-out/   knowledge graph (generated, gitignored; rebuild with `graphify update .`)
 docs/           numbered reference docs + superpowers/plans/ for per-task plans
 ```
 
