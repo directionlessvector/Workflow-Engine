@@ -226,11 +226,11 @@ def architecture():
     def arrow(d, n, lx, ly, label, anchor="middle"):
         return f'<path d="{d}" class="arrow" marker-end="url(#ah)"/>' + t(lx, ly, f"{n} {label}", "b", 12, anchor)
     o.append(arrow("M174,130 H250", "1", 212, 120, "start"))
-    o.append(arrow("M375,210 V330", "2", 383, 274, "append history + outbox row, one transaction", "start"))
+    o.append(arrow("M375,210 V330", "2", 367, 256, "append history +", "end") + t(367, 270, "outbox row, one", "b", 12, "end") + t(367, 284, "transaction", "b", 12, "end"))
     o.append(arrow("M500,110 H600", "3", 550, 88, "push after")+t(550, 102, "commit", "b", 12, "middle"))
     o.append(arrow("M500,400 H600", "4", 550, 390, "scan"))
     o.append(arrow("M685,330 V190", "5", 693, 262, "tasks found", "start"))
-    o.append(arrow("M600,345 L490,205", "6", 516, 300, "timers fire", "start"))
+    o.append(arrow("M600,345 L490,205", "6", 562, 322, "timers fire", "end"))
     o.append(f'<path d="M850,160 H770" class="arrow" marker-end="url(#ah)" marker-start="url(#ah)"/>' + t(810, 140, "7 long poll", "b", 12, "middle") + t(810, 182, "task back", "b", 12, "middle"))
     o.append(f'<path d="M905,100 V52 H420 V70" class="arrow" marker-end="url(#ah)"/>' + t(660, 46, "8 complete / fail, with commands", "b", 12, "middle"))
     o.append(t(24, 505, "Not in the picture because not built: Kafka (outbox scan delivers tasks) and any cloud deployment.", "mut", 12.5))
