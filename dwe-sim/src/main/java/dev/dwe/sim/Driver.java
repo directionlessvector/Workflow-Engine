@@ -355,7 +355,6 @@ public final class Driver {
         cluster.faults().record(Faults.WORKER_KILL, point + " at " + where + "; dropped " + dropped + "; attempts lost=" + lost);
     }
 
-    /** Picks, from the seed, one of the enabled faults and injects it now (or says it was not applicable). */
     /** Jumps a clock can take, and the widest spread allowed between the fastest and slowest clock: under the 10 s task timeouts, so a task started on the slowest server is never past its deadline on the fastest. */
     private static final long[] SKEW_SECONDS = {-5, -3, -2, -1, 1, 2, 3, 5};
     private static final Duration MAX_SPREAD = Duration.ofSeconds(5);
@@ -420,6 +419,7 @@ public final class Driver {
     /** A takeover was injected: from here a server may still list a shard it lost, and a fence on it is the engine working. */
     private boolean staleOwnersExist;
 
+    /** Picks, from the seed, one of the enabled faults and injects it now (or says it was not applicable). */
     private void faultStep() {
         List<String> kinds = Faults.ALL.stream().filter(options.faults()::contains).toList();
         if (kinds.isEmpty()) {

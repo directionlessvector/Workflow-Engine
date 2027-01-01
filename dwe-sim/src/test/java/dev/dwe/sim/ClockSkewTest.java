@@ -47,10 +47,12 @@ class ClockSkewTest {
     @Test
     void theSkewsAreLimitedSoNoTaskTimesOutBecauseOfThem() {
         // O1 stays exact: every other checker is on, and only I6 is allowed to see the skew
-        for (long seed = 1; seed <= 6; seed++) {
-            var v = run(seed, 60, 2, 3, Faults.CLOCK_SKEW);
-            assertThat(v.violations().stream().filter(x -> !x.rule().equals("I6")).toList()).as("seed " + seed).isEmpty();
-            assertThat(v.quiescent()).isTrue();
+        for (int[] shape : new int[][] {{1, 1}, {2, 3}, {3, 4}}) {
+            for (long seed = 1; seed <= 6; seed++) {
+                var v = run(seed, 60, shape[0], shape[1], Faults.CLOCK_SKEW);
+                assertThat(v.violations().stream().filter(x -> !x.rule().equals("I6")).toList()).as(shape[0] + "x" + shape[1] + " seed " + seed).isEmpty();
+                assertThat(v.quiescent()).isTrue();
+            }
         }
     }
 
