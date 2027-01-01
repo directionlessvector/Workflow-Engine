@@ -883,3 +883,14 @@ Decided:
 
 Next:
 - Phase 0: Gradle skeleton, Flyway V1, sealed event/command types.
+
+## 2027-01-01 — Crash-recovery demo and README top
+
+**Built (no engine change; no dwe-server source touched).** `demo/crash-recovery.sh` (bash, curl, jq; finds Java 21 itself; Postgres in a uniquely named container; every process started by PID and stopped by PID on exit; waits are conditions with deadlines; logs printed on failure). `DemoDownstream` (dwe-examples main; records calls and applies one effect per idempotency key; can hold the first call to a path; `--dedupe=false` breaks it on purpose), `FulfilmentWorkflow` (take payment, reserve stock, send confirmation; startToClose 5 s, 3 attempts), `WorkerMain` registers it, Gradle task `:dwe-examples:demoDist`. Tests written first: `DemoDownstreamTest` (3; red = the class did not exist, then one real bug found by the test: the hold latch was removed before release could find it), `FulfilmentTest` (2).
+
+**Verified (Apple M4, 10 cores, 16 GB, macOS, Java 21, PostgreSQL 16 container).**
+- Five runs, each from a fresh `git clone` in a temp directory (Gradle cache and image warm): 5 of 5 exit 0, 21 checks each, script-reported total 32, 32, 32, 33, 32 s; scenario 1 8 to 9 s, scenario 2 21 to 22 s. In scenario 2, step 2 ran twice in 5 of 5: worker C's report of attempt 1 was refused by the restarted server (503 SHARD_UNAVAILABLE, shard lease not yet taken over), startToClose expired, attempt 2 ran with the same key. The once-path was not observed.
+- Break once: `DEMO_DOWNSTREAM_ARGS=--dedupe=false` exits 1 ("step 2 effects applied: expected 1, got 2"); `DEMO_COMPLETE_DEADLINE=2` exits 1 with server/worker/downstream logs; no demo process or container left behind in either case. A Java-21-not-found path exits 2 with the message (tested with a modified copy).
+- One history artefact seen in every scenario-2 run: a `WorkflowTaskTimedOut` for a task that worker B's abandoned long poll was handed after B was killed. Expected (ADR-006 retries forever), not a bug.
+
+**Not claimed.** Nothing about the once-path of scenario 2. The demo's idempotency is the downstream's deduplication, not an engine guarantee.

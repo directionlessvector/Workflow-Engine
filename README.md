@@ -1,18 +1,179 @@
 # Durable Workflow Engine (DWE)
 
-A from-scratch durable execution engine in Java — a minimal, honest Temporal.
+A from-scratch durable execution engine in Java (Spring Boot, PostgreSQL), a minimal Temporal. Workflow code is a pure function of an append-only
+event history in PostgreSQL, so a crashed worker or server is replaced and the workflow continues from its history.
+Completed steps are replayed from the log and not re-run; the step that was in flight is retried under the same idempotency key.
 
-It is being built to run multi-step business processes so they finish correctly even
-when servers crash, restart, or time out halfway through.
+> **Status (2027-01-01).** Phases 0 to 4 are built. Not built: Kafka (deferred, ADR-027), the AWS deployment and Terraform,
+> `ContinueAsNew`, rate limits and the sticky cache (Phase 5), load results (Phase 6). Every number on this page comes from a run on the machine named next to it.
 
-> **Status (2027-01-01).** Phases 0 to 4 are built. The engine survives killed workers and servers, frozen
-> owners and split brains against real processes, and a deterministic simulation drives the real engine over a
-> real PostgreSQL through 10,000-workflow runs under seven kinds of injected faults with invariants I1 to I7 and an exact-outcome check
-> applied (I5 and the outcome check only in the simulation; 0 violations in four runs; numbers and the machine below). Not built: Kafka (deferred, ADR-027), the AWS
-> deployment and Terraform, `ContinueAsNew`, rate limits and the sticky cache (Phase 5), load results (Phase 6).
-> Numbers on this page come from runs on the machine named next to them; where there is none, it is `TBD`.
+## See it survive a crash
 
-**Stack:** Java 21 · Spring Boot 3 · PostgreSQL (built) · Kafka (planned; deferred from Phase 3, not cut: ADR-027) · AWS (ECS, MSK, RDS, S3) and Terraform (planned, Phase 6, on the cut list)
+Needs Docker and a JDK 21 (the script finds it through `JAVA_HOME` or `/usr/libexec/java_home -v 21` and says so if it cannot). From a fresh clone:
+
+```bash
+./demo/crash-recovery.sh
+```
+
+It starts Postgres in a container, the server, a downstream "outside world" and a worker, and runs a 3-step workflow
+(take payment, reserve stock, send confirmation). **Scenario 1** SIGKILLs the worker while step 2 is in flight, starts a new
+worker, and waits for completion. **Scenario 2** does the same to the server (restarted with a lease TTL of 8 s). It then
+prints the history and what the outside world saw, and exits non-zero unless: the workflow completed once; steps 1 and 3 ran exactly once;
+step 2's attempts carried the same idempotency key; and step 2's effect was applied once. It stops only the processes it started, by PID.
+
+Excerpt of a real run (run 5 of 5; `...` marks elided history lines; the script prints all of it):
+
+```text
+java:   /opt/homebrew/Cellar/openjdk@21/21.0.10/libexec/openjdk.jdk/Contents/Home/bin/java (openjdk version "21.0.10" 2026-01-20)
+host:   Darwin arm64, logs in $TMPDIR/dwe-demo.XXXXXX
+
+== Build (server jar, worker classpath)
+
+== Postgres
+postgres:16 in container dwe-demo-7179-28471 on 127.0.0.1:53230
+
+== Scenario 1: SIGKILL the worker while step 2 of 3 (reserve-stock) is in flight
+server #1 started, pid 7319, lease-ttl=8s
+worker A started, pid 7510
+workflow demo-worker-kill started, run 0be9eed2-5192-4902-aff0-24fcd1e4b22b
+  ok    steps completed before the kill (payment) (= 1)
+  ok    workflow still running before the kill (= 0)
+  ok    step 2 calls before the kill (in flight, held) (= 1)
+SIGKILL -> worker A (pid 7510): dead
+worker B started, pid 7543
+workflow COMPLETED 9s after scenario start (startToClose 5 s had to expire first)
+
+history of demo-worker-kill (run 0be9eed2-5192-4902-aff0-24fcd1e4b22b):
+  ...
+  5   ActivityTaskScheduled       takePayment
+  6   ActivityTaskStarted         attempt 1         for #5   by A
+  7   ActivityTaskCompleted       for #5
+  8   WorkflowTaskScheduled
+  9   WorkflowTaskStarted         for #8            by A
+  10  WorkflowTaskCompleted       for #8
+  11  ActivityTaskScheduled       reserveStock
+  12  ActivityTaskStarted         attempt 2         for #11  by B
+  13  ActivityTaskCompleted       for #11
+  ...
+
+what the outside world saw (path, idempotency key, attempt):
+  /take-payment 0be9eed2-5192-4902-aff0-24fcd1e4b22b:5 1
+  /reserve-stock 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11 1
+  /reserve-stock 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11 2
+  /send-confirmation 0be9eed2-5192-4902-aff0-24fcd1e4b22b:17 1
+effects applied (deduplicated by key):
+  /take-payment 0be9eed2-5192-4902-aff0-24fcd1e4b22b:5
+  /reserve-stock 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11
+  /send-confirmation 0be9eed2-5192-4902-aff0-24fcd1e4b22b:17
+
+checks:
+  ok    workflow completed exactly once (= 1)
+  ok    step 1 (take-payment) calls (= 1)
+  ok    step 3 (send-confirmation) calls (= 1)
+  ok    step 1 effects (= 1)
+  ok    step 3 effects (= 1)
+  ok    step 2 (reserve-stock) effects applied (= 1)
+  ok    step 2 distinct idempotency keys across its attempts (= 1)
+  ok    step 2 calls (attempt 1 killed in flight + attempt 2 on worker B) (= 2)
+interrupted step keys: 1 -> 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11 2 -> 0be9eed2-5192-4902-aff0-24fcd1e4b22b:11
+
+== Scenario 2: SIGKILL the server while step 2 of 3 (reserve-stock) is in flight
+SIGKILL -> worker B (scenario 1 is over) (pid 7543): dead
+worker C started, pid 7986
+workflow demo-server-kill started, run dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8
+  ok    steps completed before the kill (payment) (= 1)
+  ok    workflow still running before the kill (= 0)
+  ok    step 2 calls before the kill (in flight, held) (= 1)
+SIGKILL -> server #1 (pid 7319): dead
+server #2 started, pid 8833, lease-ttl=8s
+released the held call: attempt 1 now answers, with server #2 up and the shard lease (8s) possibly not yet taken over
+workflow COMPLETED 21s after scenario start
+
+history of demo-server-kill (run dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8):
+  ...
+
+what the outside world saw (path, idempotency key, attempt):
+  /take-payment dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:6 1
+  /reserve-stock dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:12 1
+  /reserve-stock dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:12 2
+  /send-confirmation dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:18 1
+effects applied (deduplicated by key):
+  /take-payment dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:6
+  /reserve-stock dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:12
+  /send-confirmation dc3fb9e9-c9bf-4944-8b99-ec4357c6a7c8:18
+
+checks:
+  ok    workflow completed exactly once (= 1)
+  ok    step 1 (take-payment) calls (= 1)
+  ok    step 3 (send-confirmation) calls (= 1)
+  ok    step 1 effects (= 1)
+  ok    step 3 effects (= 1)
+  ok    step 2 (reserve-stock) effects applied (= 1)
+  ok    step 2 distinct idempotency keys across its attempts (= 1)
+step 2 ran twice. Why: worker C's report of attempt 1's result was refused by server #2 (HTTP 503 SHARD_UNAVAILABLE: shard 1 is unavailable: the directory named this server for 5000 ms),
+so attempt 1 was never recorded; startToClose (5 s) expired and attempt 2 re-ran with the same key, applied once by the outside world
+
+== RESULT: PASS
+21 checks passed. scenario 1: 9s, scenario 2: 21s, total 32s (includes build and Postgres start).
+```
+
+The outside world applies an effect once per idempotency key, as a payment API would. Activities are at-least-once: the interrupted step
+**does** run twice (attempts 1 and 2), and the key is the same both times. Steps that had completed before the kill are not re-run (one call each).
+In scenario 2 the number of step-2 calls depends on timing (1 or 2); the script prints which happened and why. Details and limits are under [Measured results](#measured-results).
+
+## How it is built
+
+```mermaid
+flowchart LR
+  client([client]) -->|POST /api/workflows| API
+  subgraph server["dwe-server (one or more; each owns some shards by lease)"]
+    API["WorkflowController<br/>ShardRouter / ShardForwarder"]
+    SVC["WorkflowService<br/>ActivityService<br/>TimerService"]
+    STORE["HistoryStore<br/>(conditional writes:<br/>range_id + next_event_id)"]
+    SCAN["TransferScanner<br/>(outbox scan)"]
+    MATCH["MatchingService<br/>(owner-local task queues)"]
+    TIMER["TimerProcessor<br/>TimerRescanner"]
+    LEASE["ShardManager<br/>LeaseRenewer"]
+    API --> SVC --> STORE
+    SCAN --> MATCH
+    TIMER -->|"due timers fire through TimerService"| SVC
+    LEASE -. fences .-> STORE
+  end
+  STORE --> PG[("PostgreSQL<br/>history_events, workflow_executions,<br/>transfer_tasks, timer_tasks,<br/>activity_state, shards")]
+  SCAN --> PG
+  TIMER --> PG
+  LEASE --> PG
+  W["Worker (dwe-sdk)<br/>replays history, runs workflow code,<br/>runs activities"] -->|HTTP long poll:<br/>workflow and activity tasks| MATCH
+  W -->|complete / fail,<br/>with commands| API
+  W --> ACT(["outside world<br/>(idempotency key per activity)"])
+```
+
+The server never decides what step comes next; it only knows the history. The worker replays, and whatever the code does next it
+reports as commands, which the server validates against history before appending. Kafka is not in the picture: the outbox scan is the delivery path (ADR-027).
+The next two sections explain why it works; decisions are in [docs/06-decisions.md](docs/06-decisions.md)
+(e.g. [ADR-001](docs/06-decisions.md) replay over step tables, [ADR-003](docs/06-decisions.md) transactional outbox, [ADR-004](docs/06-decisions.md) fencing tokens,
+[ADR-005](docs/06-decisions.md) idempotency keys without the attempt, [ADR-006](docs/06-decisions.md) workflow-task failures retry forever, [ADR-031](docs/06-decisions.md) the lost-timer bug the simulation found).
+
+## Measured results
+
+Machine for every number: Apple M4, 10 cores, 16 GB, macOS (Darwin 24.5), Java 21, PostgreSQL 16 in a Docker container, everything on one host. Nothing here was measured on AWS or under load.
+
+| What | Result | Run conditions |
+|---|---|---|
+| Crash-recovery demo | 5 of 5 runs pass, 21 checks each; total 32 to 33 s (scenario 1: 8 to 9 s, scenario 2: 21 to 22 s), including the build | each run from a fresh `git clone` of this repository; Gradle cache and the `postgres:16` image already present; scenario 2 took the two-call path in 5 of 5 runs |
+| Demo does not pass vacuously | exits 1 when the downstream does not deduplicate (`DEMO_DOWNSTREAM_ARGS=--dedupe=false`), and exits 1 with logs when a workflow does not complete in time (`DEMO_COMPLETE_DEADLINE=2`) | one run each |
+| Deterministic simulation | four runs of 10,000 workflows, 2 servers x 3 shards, 40,393 workflow runs, about 1.1 million driver steps, 67,209 injected faults in the three all-fault runs, **0 violations**, every run quiescent | about 15 minutes each (85.8 to 91.4 ms per workflow); three with all seven fault kinds, one without clock skew and the two takeover faults |
+| Real-process chaos | 2 servers and 2 workers under seeded SIGKILL, SIGSTOP, SIGCONT and restart, 12 workflows: I1, I3, I4, I6, I7 and I2 hold | 5 of 5 runs, 51 s each on the first script, 66 to 68 s on the committed one |
+| Test suite | 635 tests, 0 failed, 1 skipped | 12 m 11 s locally; CI (GitHub) 14 m 38 s |
+| Shard reload | 3.0, 3.7 and 3.5 ms p99 over 200 reloads of 1,000 executions | local container |
+| Workflows/sec, activities/sec, p99 schedule-to-start, replay cost per 1k events | `TBD` | Phase 6, not measured |
+
+## Not built
+
+- **Kafka** task transfer (deferred, ADR-027): the transactional outbox and its scan deliver tasks. **AWS** (ECS, MSK, RDS, S3) and **Terraform**: not started.
+- **Phase 5** (sticky cache, `ContinueAsNew`, rate limits and backpressure) and **Phase 6** (load tests and their numbers): not started.
+- The demo uses one server, one Postgres and a downstream that deduplicates by key; the example activities' idempotency is a property of that downstream, not something the engine enforces.
+- What the simulation and chaos test do not cover is listed under [Simulation and chaos](#simulation-and-chaos).
 
 ---
 
@@ -60,21 +221,8 @@ crash never happened.
 
 ## Architecture at a glance
 
-*Built: frontend API, sharded history with leases and fencing, owner-local matching, timer processor, workers that find every owner, failover. Kafka task transfer is planned (deferred, ADR-027); the outbox scan is the delivery backstop.*
+*Built: frontend API, sharded history with leases and fencing, owner-local matching, timer processor, workers that find every owner, failover. The diagram is at the top of this page.*
 
-```
-            ┌──────────────┐        ┌──────────────┐        ┌──────────────┐
-  client ──▶│ Frontend API │───────▶│History shard │───────▶│  Matching    │
-            └──────────────┘        │ append-only  │        │ task queues  │
-                                    │     log      │        └──────┬───────┘
-                                    └──────▲───────┘               │
-                                           │  commands             │ task
-                                           │                       ▼
-                                    ┌──────┴────────────────────────────┐
-                                    │   Worker (SDK + user code)        │
-                                    │   replays history, emits commands │
-                                    └───────────────────────────────────┘
-```
 
 The server never decides what step comes next. It only knows the history. The worker
 replays, and whatever the code does next it reports back as **commands**
@@ -109,20 +257,6 @@ and behaviour under random faults is checked by the simulation and the real-proc
 
 See [docs/04-phases.md](docs/04-phases.md) for exit criteria and
 [docs/07-progress.md](docs/07-progress.md) for the running log.
-
----
-
-## Headline results
-
-Machine for every number below: Apple M4, 10 cores, 16 GB, macOS, Java 21, PostgreSQL 16 in a Docker container, everything on one host. Nothing here was measured on AWS or under load.
-
-- Workflows started/sec: `TBD` (Phase 6)
-- Activities executed/sec: `TBD` (Phase 6)
-- p99 schedule-to-start latency at saturation: `TBD` (Phase 6)
-- Simulation: four runs of 10,000 workflows on 2 servers x 3 shards (three with all seven fault kinds, one without clock skew and the two takeover faults): 40,393 workflow runs, about 1.1 million driver steps, 67,209 injected faults in the three all-fault runs alone, **0 violations**, every run quiescent; about 15 minutes each (85.8 to 91.4 ms per workflow).
-- Real processes: 2 server and 2 worker processes under a seeded script of SIGKILL, SIGSTOP, SIGCONT and restart, 12 workflows in flight: invariants I1, I3, I4, I6, I7 and I2 hold, 5 of 5 runs, about 51 s each.
-- Replay cost: `TBD` ms per 1k history events
-- Shard reload (p99 over 200 reloads of 1,000 executions, local container): 3.0, 3.7 and 3.5 ms
 
 ---
 
