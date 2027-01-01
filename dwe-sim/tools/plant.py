@@ -53,6 +53,10 @@ MUTATIONS = {
     "fence-compare-removed": (S + "history/HistoryStore.java", [
         ("if (current == null || current != shard.rangeId()) {", "if (current == null) {"),
     ], None, "a write under an old range id commits after a takeover (needs --faults STALE_CONTEXT)"),
+    # ADR-030. Needs --faults CLOCK_SKEW: a run that moves to a server whose clock is behind gets an event time before its last event.
+    "event-time-clamp-removed": (S + "history/ExecutionState.java", [
+        ("return wallClock.isAfter(lastEventTime) ? wallClock : lastEventTime;", "return wallClock;"),
+    ], ["I6"], "event time is the writer's clock with no clamp to the run's last event (needs --faults CLOCK_SKEW)"),
 }
 
 
