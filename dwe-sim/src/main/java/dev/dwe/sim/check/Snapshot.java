@@ -87,7 +87,7 @@ public record Snapshot(
      * The RUNNING runs as {@link #loadRunning} reads them (S4.1), but each history is parsed once and then only extended:
      * history is append-only, so a cached prefix never changes, and a run whose {@code next_event_id} has not moved since the
      * last sample is not read at all. Closed runs are dropped from the cache. One instance belongs to one run of the driver
-     * (a new seed, a new cache); the result equals {@link #loadRunning} read at the same instant.
+     * (a new seed, a new cache); the result equals {@link #loadRunning} read at the same instant. The history lists in a returned snapshot are views over the cache: use a snapshot before the next {@code load()} (the driver does), or copy it.
      */
     public static final class Running {
         private final DataSource ds;

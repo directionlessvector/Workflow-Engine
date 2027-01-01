@@ -35,7 +35,7 @@ final class ChaosScript {
         List<Step> steps = new ArrayList<>();
         for (int i = 1; i <= 60 && (i <= minSteps || seen.size() < Kind.values().length); i++) {
             List<Step> options = new ArrayList<>();
-            long pause = 500 + r.nextInt(3500);
+            long pause = 500 + r.nextInt(1500); // short pauses keep the whole script well inside the anchor sleeps of ChaosUnderCheckTest
             for (int t = 0; t < servers; t++) {
                 long others = 0;
                 for (int o = 0; o < servers; o++) {

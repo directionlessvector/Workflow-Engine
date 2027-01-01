@@ -87,7 +87,13 @@ User review of STOP TIMER-FIX. Then, only if asked: S2b faults 3-6 (WORKER_KILL,
 - Known: `timer-rescan-disabled` is masked by CLOCK_SKEW too; only `stale-attempt-accepted` is an in-test regression plant; other plants run from `plant.py`.
 - Next: S4 (10,000-workflow run, real-process chaos, nightly). Not started. 
 
-## STOP S4.1 (2027-01-01) — waiting on a decision
+## STOP S4.1 (2027-01-01) — resolved below, kept for history
 - Step 0 done: clean test 628/0/1 skipped, 10 m 29 s. **Push state:** origin/main is `32a45a3`; local `main` is 27+ commits ahead (the earlier "pushed up to 9b448ff" was wrong).
 - S4.1 not run: 2,000 workflows cost 44.3 ms/run (30.7 at 500), so 10,000 would take about 20 min (> 15 min limit). Cause: `Driver.sampleMidRun` every 50 steps reads all RUNNING histories (quadratic); with it off, 25.6 ms/run, about 6.5 min for 10,000. Numbers and machine: docs/07-progress.md. Decision needed: make the sampler cost bounded (e.g. sample a bounded number of runs or less often as the running set grows) or accept the 20-minute run.
 - S4.2, S4.3 not started.
+
+## STOP S4 (2027-01-01)
+- S4 done: incremental sampler (`Snapshot.Running`, equal to the full read at every sample, pinned seeds unchanged); four 10,000-workflow runs (seeds 1-3 all faults, seed 4 without skew and takeover faults), 0 violations, ~15 min each; `ChaosUnderCheckTest` (2 servers, 2 workers, seeded script, `Checks` over the container's DB; 5/5 green, skipping the timer reload is caught only with the rescan also off); `.github/workflows/chaos.yml` (NOT run anywhere yet); README and 08 with measured numbers. Suite 635/0/1 skipped, 12 m 11 s. dwe-server untouched.
+- Open: the 10,000-run cost is still superlinear (85-91 ms/run; the unprofiled 64% is probably the checkers over the sample); the "10k workflows" box in 07 is unticked because a run, not a test, proves it. Push state: origin/main is `32a45a3`, local is many commits ahead; nothing pushed by me.
+- Next: Phase 5 (sticky cache, ContinueAsNew, backpressure). Not started.
+

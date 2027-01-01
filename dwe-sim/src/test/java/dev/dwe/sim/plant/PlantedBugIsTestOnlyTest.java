@@ -34,6 +34,10 @@ class PlantedBugIsTestOnlyTest {
                         .filter(f -> !f.toString().contains("/build/"))
                         .filter(f -> f.toString().contains("/src/main/") || f.getFileName().toString().startsWith("build.gradle")).toList()) {
                     String text = Files.readString(f);
+                    if (f.getFileName().toString().startsWith("build.gradle")) {
+                        // the one allowed mention (approved at S4): dwe-examples' TESTS read a database with the sim's checkers; main scope never does
+                        text = text.replaceAll("(?m)^\\s*testImplementation\\(project\\(\":dwe-sim\"\\)\\)\\s*$", "");
+                    }
                     for (String word : FORBIDDEN) {
                         assertThat(text).as(f + " must not contain " + word).doesNotContain(word);
                     }

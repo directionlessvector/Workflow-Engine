@@ -74,7 +74,7 @@ class ChaosUnderCheckTest {
         for (int i = 0; i < WORKFLOWS; i++) {
             Scenario scenario = switch (i % 3) {
                 case 0 -> new Scenario("keyed", 0);
-                case 1 -> new Scenario("sleep", i == 1 || i == 4 ? 45 : 8 + i % 5); // two long sleeps are in flight for the whole script
+                case 1 -> new Scenario("sleep", i == 1 || i == 4 ? 60 : 8 + i % 5); // two long sleeps are in flight for the whole script
                 default -> new Scenario("alwaysFails", 0);
             };
             String id = "chaos-" + i;

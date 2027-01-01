@@ -2,7 +2,7 @@
 
 How to talk about this. The project is only worth what you can explain in the room.
 
-> **Status as of 2027-01-01.** Phases 0 to 4 are built and their exit criteria pass; the claims ledger
+> **Status as of 2027-01-01.** Phases 0 to 4 are built and their exit criteria are met (Phase 4's 10,000-workflow one by runs, not by a test); the claims ledger
 > below says which test or run proves each one. **Not built or measured:** Kafka (deferred, ADR-027), AWS and
 > Terraform, `ContinueAsNew`, rate limits and the sticky cache (Phase 5), load numbers (Phase 6), a network
 > partition between a server and the database, clock skew that times out a held task. Every claim that is not

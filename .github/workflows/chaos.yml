@@ -31,10 +31,17 @@ jobs:
       chaos_seed: ${{ steps.pick.outputs.chaos_seed }}
     steps:
       - id: pick
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_SEED: ${{ github.event.inputs.seed }}
+          INPUT_CHAOS_SEED: ${{ github.event.inputs.chaos_seed }}
         run: |
-          base="$(date -u +%Y%m%d)${{ github.run_number }}"
-          sim="${{ github.event.inputs.seed }}"
-          chaos="${{ github.event.inputs.chaos_seed }}"
+          base="$(date -u +%Y%m%d)${RUN_NUMBER}"
+          sim="${INPUT_SEED}"
+          chaos="${INPUT_CHAOS_SEED}"
+          for v in "$sim" "$chaos"; do
+            case "$v" in ''|*[!0-9]*) if [ -n "$v" ]; then echo "seed must be a number: $v"; exit 1; fi;; esac
+          done
           echo "sim_seed=${sim:-$base}" >> "$GITHUB_OUTPUT"
           echo "chaos_seed=${chaos:-$base}" >> "$GITHUB_OUTPUT"
           echo "sim seed ${sim:-$base}, chaos seed ${chaos:-$base}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -64,7 +71,7 @@ jobs:
         run: |
           echo "seed=${{ needs.seeds.outputs.sim_seed }} faults=${{ matrix.faults }} workflows=${{ github.event.inputs.workflows || '10000' }}"
           ./gradlew :dwe-sim:sim --no-daemon --args="--seed ${{ needs.seeds.outputs.sim_seed }} --workflows ${{ github.event.inputs.workflows || '10000' }} --servers 2 --shards 3 --faults ${{ matrix.faults }} --profile true --trace true" > sim-output.txt 2>&1 || { grep -vE "INFO| T " sim-output.txt | tail -80; exit 1; }
-          grep -E "runs in|injected in total|observed in total" sim-output.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -E "runs in|injected in total|observed in total" sim-output.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
       - name: Upload the operation trace
         if: failure()
         uses: actions/upload-artifact@v4

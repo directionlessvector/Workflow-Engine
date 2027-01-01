@@ -7,8 +7,8 @@ when servers crash, restart, or time out halfway through.
 
 > **Status (2027-01-01).** Phases 0 to 4 are built. The engine survives killed workers and servers, frozen
 > owners and split brains against real processes, and a deterministic simulation drives the real engine over a
-> real PostgreSQL through 10,000-workflow runs under seven kinds of injected faults with seven invariants checked
-> (0 violations in four runs; numbers and the machine below). Not built: Kafka (deferred, ADR-027), the AWS
+> real PostgreSQL through 10,000-workflow runs under seven kinds of injected faults with invariants I1 to I7 and an exact-outcome check
+> applied (I5 and the outcome check only in the simulation; 0 violations in four runs; numbers and the machine below). Not built: Kafka (deferred, ADR-027), the AWS
 > deployment and Terraform, `ContinueAsNew`, rate limits and the sticky cache (Phase 5), load results (Phase 6).
 > Numbers on this page come from runs on the machine named next to them; where there is none, it is `TBD`.
 
@@ -102,7 +102,7 @@ random kills is Phase 4.
 | 1 | Single-shard core loop | done (2026-12-29); gaps in docs/07-progress.md |
 | 2 | Determinism + idempotency | done (2026-12-30); gaps in docs/07-progress.md |
 | 3 | Sharding, leases, fencing | done (2026-12-30); Kafka deferred (ADR-027) |
-| 4 | Chaos + deterministic simulation | done (2027-01-01); see [Simulation and chaos](#simulation-and-chaos) |
+| 4 | Chaos + deterministic simulation | built (2027-01-01); its 10,000-workflow exit is measured by runs, not by a test; see [Simulation and chaos](#simulation-and-chaos) |
 | 5 | Scale: sticky cache, continueAsNew, backpressure | not started |
 | 6 | AWS deploy + load results | not started |
 
