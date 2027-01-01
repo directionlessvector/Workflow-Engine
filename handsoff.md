@@ -97,7 +97,8 @@ User review of STOP TIMER-FIX. Then, only if asked: S2b faults 3-6 (WORKER_KILL,
 - Open: the 10,000-run cost is still superlinear (85-91 ms/run; the unprofiled 64% is probably the checkers over the sample); the "10k workflows" box in 07 is unticked because a run, not a test, proves it. Push state: origin/main is `32a45a3`, local is many commits ahead; nothing pushed by me.
 - Next: Phase 5 (sticky cache, ContinueAsNew, backpressure). Not started.
 
-## Phase 4 close-out (2027-01-01) — waiting on a push
+## Phase 4 close-out (2027-01-01) — pushed, GitHub green
 - origin/main is still `32a45a3`; local is `a694491` plus this commit. CI for S0-S4 has not run and `chaos.yml` cannot be dispatched until the commits are on GitHub. Next: push, `gh run watch` the CI run, dispatch `chaos.yml` with workflows=500 then 10000, report durations and artifact sizes.
 - Done locally: chaos test 5/5 on the committed version, trace cost measured (+1 %, 3 MB per 2,000 workflows), README and 08 stale statements fixed.
+- **GitHub results (2027-01-01):** pushed `32a45a3..7830ba9`. CI green, 14 m 38 s of 30. chaos.yml green at workflows=500 (about 2 min) and at 10,000 (27 m 22 s whole run; the no-skew sim job alone 27 m 18 s, 157.7 ms/run on the runner). No artifacts (uploaded only on failure), no memory problems seen. Details: docs/07-progress.md "GitHub results". Phase 4 is closed; Phase 5 not started.
 

@@ -114,6 +114,16 @@ Rules:
 
 ## Log
 
+## 2027-01-01 — GitHub results for Phase 4 (CI and chaos.yml, runner: `ubuntu-latest`)
+
+- **Push:** `32a45a3..7830ba9` (normal push, origin/main was still `32a45a3` as expected).
+- **CI run 53135753290** (`./gradlew clean test --no-daemon`): **success**, job 14 m 38 s (Gradle 14 m 29 s) against the 30-minute limit, so about 15 minutes of margin. The same suite is 12 m 11 s on the M4, so the runner is about 1.2x slower. Test totals are not in the log (Gradle prints none on success and nothing is uploaded on success); the local totals of the same commit are 635 tests, 0 failed, 1 skipped.
+- **chaos.yml, workflows=500** (run 53137376904, seeds 202701011 for the sim and the chaos script): **success**. Sim all faults 503 runs in 18.3 s, 0 failed, injected {CLOCK_SKEW 166, COMMIT_EXC 133, DUP_TASK 26, OWNER_DROP 123, PARTITION 347, STALE_CONTEXT 128, WORKER_KILL 133}; sim without skew and takeover 504 runs in 20.1 s, injected {COMMIT_EXC 298, DUP_TASK 21, PARTITION 656, WORKER_KILL 209}; chaos job green (12 workflows, 0 violations), 1 m 45 s. Whole run about 2 minutes.
+- **chaos.yml, default 10,000** (run 53137647921, seed 202701012 for both): **success**, whole run 27 m 22 s. Job times: all-faults sim 17 m 10 s (10,086 runs in 991.7 s = 98.3 ms/run, 0 failed, injected {CLOCK_SKEW 2,839, COMMIT_EXC 3,283, DUP_TASK 35, OWNER_DROP 3,014, PARTITION 7,772, STALE_CONTEXT 2,836, WORKER_KILL 2,705}, observed timer_fired_early_by_skew 254); sim without skew and takeover **27 m 18 s** (10,121 runs in 1,595.8 s = 157.7 ms/run, 0 failed, injected {COMMIT_EXC 6,268, DUP_TASK 41, PARTITION 14,345, WORKER_KILL 4,402}); chaos job 1 m 40 s, 12 workflows, 0 violations.
+- **Memory:** no out-of-memory or killed-process line in any log; the runner's memory was not otherwise measured. **Artifacts:** none were produced (the upload steps run only on failure), so there is no artifact size to report and the `--trace true` output was never uploaded; its size on a runner is not measured (locally about 15 MB at 10,000).
+- **Note:** the no-skew job is the slow one: 157.7 ms/run on the runner against 85.8 on the M4 (1.8x). The workflow timeout is 90 minutes, so it has room, but at about 27 minutes it is the long pole of the nightly.
+- The seeds differ between the two runs (derived from date and run number), as designed; a night's seeds are printed at the top of each job and in the job summary.
+
 ## 2027-01-01 — Phase 4 close-out (CI and nightly not yet run)
 
 - **Push state:** asked to confirm origin/main equals local: it does not. `git ls-remote origin` says `refs/heads/main` is `32a45a3`; local `main` is `a694491`, 31 commits ahead. So no CI run exists for S0-S4 and `chaos.yml` is not on GitHub (it cannot be dispatched until it is). The last CI run on record (commit `32a45a3`, 2026-12-31) took 10 m 35 s. Nothing was pushed from here.
