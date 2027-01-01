@@ -921,3 +921,23 @@ measurements; no timing of the query has been taken (TBD). Timers that were neve
 
 **Consequence.** A fresh clone has no graph until `graphify update .` is run once.
 
+## ADR-030 — Event time never decreases within a run
+
+**Status:** accepted 2027-01-01 (decision D2 of the Phase 4 plan). Written after I6 was shown red on the unmodified engine.
+
+**Context.** Every event carries `event_time`, the `clock.instant()` of whichever server wrote it, with no relation to the run's earlier events. A run moves between servers (a takeover), and server clocks differ. The simulation (`--faults CLOCK_SKEW`, two servers, one 5 s behind) shows it: the run's shard moves from the fast server to the slow one, and the next event is stamped 5 s before the previous one (`ClockSkewTest.aRunThatMovesToAServerFiveSecondsBehindKeepsItsEventTimesMonotonic`: event 4 at 00:00:05 is before event 3 at 00:00:10). On one server a backward clock jump does the same, with no move at all. Invariant 7 says workflow time is a property of the log; a log whose time goes backwards is not a usable clock. I6 (event time is non-decreasing over event ids) failed on all 10 seeds tried.
+
+**Decision.** The time recorded on an event is `max(clock.instant(), last_event_time)`, where `last_event_time` is the column of the execution row read by the same `loadExecution` whose `next_event_id` the append is conditional on. No new write, no new condition, no change to the fence: the compare-and-set on `next_event_id` already guarantees that the row still has the `last_event_time` that was read. It applies to every event of an append (all are stamped with the same clamped instant, or with `max(stored time, last_event_time)` for an `ActivityTaskStarted` event, whose time is the row's `started_at`), and to every write path that appends (`WorkflowService.startWorkflowTask`, `completeWorkflowTask`, `recordFailure`, `fireUserTimer`; `ActivityService.complete`, `endAttempt`, `fireScheduleToStart`). `start` creates the run: its first events share one instant and there is no earlier event to clamp to.
+
+Only recorded event times are clamped. Timer `fire_at` and every timeout deadline stay on the raw clock of the server that computed them.
+
+**What the clamp does not do.**
+- **It does not stop a skewed clock firing a timer early.** Timers fire on the firing server's clock. A server whose clock is ahead fires a `USER_TIMER` (or a timeout) early relative to real time, and a server that is behind fires it late. The clamp only keeps the times written to the log from going backwards. The simulation reports an early firing as an observation (`timerFiredEarlyBySkewIsObservedNotAsserted`), it does not assert it away.
+- **One fast clock pulls a run's later event times forward until real clocks catch up.** If a server whose clock is 5 s ahead writes an event, the next event of that run, written by a server with a correct clock, is stamped with the fast server's time, not its own, until its clock passes it. Workflow time can therefore run ahead of real time by the largest skew a run has met, for as long as that skew lasts. Nothing is lost or reordered; the recorded time is an upper bound of the writers' clocks, not a reading of any one of them.
+
+**Rejected.** *Document I6 as holding only with synchronised clocks.* Clocks on real hosts are never exactly synchronised, a backward step (NTP slew, VM pause) breaks it without any takeover, and the checker would then be an assertion about the environment, not about the engine. The engine can make the property true locally, for the price of the two effects above, so it does.
+
+Also rejected: clamping in the store by rewriting event times inside `appendLocked`. It would hide the stamping from the callers that build timers from the same `now`, and it needs the event list to be rebuilt; reading the time with the state the caller already has changes nothing else.
+
+**Consequences.** `ExecutionState` gains `lastEventTime`. `CommandApplier.apply` takes the event time separately from `now`, because the timers it creates (`USER_TIMER`, `ACTIVITY_SCHEDULE_TO_START`) are due at `now + delay` on the raw clock. The plant `event-time-clamp-removed` keeps the fix honest.
+
