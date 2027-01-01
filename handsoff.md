@@ -25,6 +25,11 @@ S1 was accepted with one gap. S2a is built and stopped at STOP S2a: O1 now check
 - Known: `timer-rescan-disabled` is masked when OWNER_DROP or STALE_CONTEXT is on (takeover reloads timers); `attempt-check-removed` masked as before.
 - Next: S2c (clock skew, ADR-030, clamp). Not started.
 
+## STOP S2c (2027-01-01)
+- S2c done: CLOCK_SKEW fault, ADR-030 + event-time clamp (7 append paths, dwe-server), plant event-time-clamp-removed, O1 exact under skew, ADR-032 (graphify-out untracked). Suite 603/0. Numbers in docs/07-progress.md.
+- Careful: in zsh, `set -- $sh` does not split; the S2b shape loops were mistyped and re-run (see progress log). Use /tmp-style bash scripts or explicit args.
+- Next: S3 (reproduction, replay fixtures, CI smoke). Not started.
+
 ## Code area in focus
 - `dwe-sim`: `Driver`, `Plan`, `SimWorkflowImpl`, `SimCluster` (reset, settle, expireLease), `check/Invariants`, `Main` (`./gradlew :dwe-sim:sim --args="--seeds 1-20 --workflows 100 --servers 2 --shards 3"`), `tools/plant.py`.
 - `dwe-server` seams: `Ticker`, `IdSource`, `dwe.shard.background`; scan comparison `<=`.
