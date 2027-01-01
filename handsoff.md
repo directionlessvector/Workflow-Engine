@@ -85,4 +85,9 @@ User review of STOP TIMER-FIX. Then, only if asked: S2b faults 3-6 (WORKER_KILL,
 ## STOP S3 (2027-01-01)
 - S3 done: strict args, test-only planted bug with a pinned reproducing seed, replay fixtures (`:dwe-sim:recordHistories` by hand; test in dwe-examples), CI smoke (5 seeds x 300). Suite 626/0/1 skipped, 10 m 29 s. dwe-server untouched. Numbers in docs/07-progress.md.
 - Known: `timer-rescan-disabled` is masked by CLOCK_SKEW too; only `stale-attempt-accepted` is an in-test regression plant; other plants run from `plant.py`.
-- Next: S4 (10,000-workflow run, real-process chaos, nightly). Not started. Nothing pushed after 9b448ff.
+- Next: S4 (10,000-workflow run, real-process chaos, nightly). Not started. 
+
+## STOP S4.1 (2027-01-01) — waiting on a decision
+- Step 0 done: clean test 628/0/1 skipped, 10 m 29 s. **Push state:** origin/main is `32a45a3`; local `main` is 27+ commits ahead (the earlier "pushed up to 9b448ff" was wrong).
+- S4.1 not run: 2,000 workflows cost 44.3 ms/run (30.7 at 500), so 10,000 would take about 20 min (> 15 min limit). Cause: `Driver.sampleMidRun` every 50 steps reads all RUNNING histories (quadratic); with it off, 25.6 ms/run, about 6.5 min for 10,000. Numbers and machine: docs/07-progress.md. Decision needed: make the sampler cost bounded (e.g. sample a bounded number of runs or less often as the running set grows) or accept the 20-minute run.
+- S4.2, S4.3 not started.

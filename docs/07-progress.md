@@ -114,6 +114,15 @@ Rules:
 
 ## Log
 
+## 2027-01-01 — S4 stopped at S4.1: the 10,000-workflow run would take about 20 minutes, and the cause is the mid-run sampler
+
+Machine for every number here: Apple M4, 10 cores, 16 GB, macOS (Darwin 24.5), Java 21, PostgreSQL 16 container; one JVM, `./gradlew :dwe-sim:sim --args="--seed 1 --workflows N --servers 2 --shards 3 --faults all"`.
+
+- **Step 0:** `./gradlew clean test` after the S3 review fixes: 628 tests, 0 failed, 1 skipped (`PlantSweep`), 10 m 29 s. Per module: dwe-common 88, dwe-server 270, dwe-sdk 84, dwe-examples 23, dwe-sim 163 (1 skipped). `git status -sb` says `main...origin/main [ahead 27]`: origin/main is `32a45a3` (the timer-rescan review fixes); handsoff.md had said "pushed up to 9b448ff" and is corrected.
+- **Cost per workflow is not flat, all faults on, seed 1:** 503 runs 15.4 s = 30.7 ms/run; 1,008 runs 35.4 s = 35.1 ms; 2,014 runs 89.3 s = **44.3 ms/run**, 0 violations, injected {CLOCK_SKEW 514, COMMIT_EXC 642, DUP_TASK 26, OWNER_DROP 584, PARTITION 1573, STALE_CONTEXT 548, WORKER_KILL 546}, observed {timer_fired_early_by_skew 54}.
+- **Where the time goes:** the per-step profile (`--profile true`, step counts and ms per run are flat: FIRE about 6 ms/run, POLL_WT 5.3, ANSWER_WT 4, POLL_ACT 2.9, ANSWER_ACT 2.4, at 500, 1,000 and 2,000) accounts for 12.9 s, 26.0 s and 52 s of the totals; the unprofiled remainder is 2.5 s, 9.4 s, 37 s: it quadruples when the workflows double. That remainder is `Driver.sampleMidRun` (every 50 steps, `Snapshot.loadRunning` reads the full history of every RUNNING run, then I7 and I3 over it). With sampling switched off (`-Ddwe.sim.sampleEvery=100000000`, measurement only) 2,014 runs take **51.6 s = 25.6 ms/run**, the same cost per run as fault-free at 1,000.
+- **Projection for 10,000 (an extrapolation, not a run):** profiled part about 260 s plus the quadratic part about 925 s = about 1,185 s = **about 20 minutes** with sampling as it is (about 6.5 minutes with it off). That is over the 15-minute limit, so the run was not started and nothing was trimmed. No memory problem seen up to 2,000 (default JVM heap).
+
 ## 2027-01-01 — STOP S3: reproduction, replay fixtures, CI smoke
 
 No dwe-server, dwe-sdk or dwe-common source changed (diff is empty for all three). Suite: `./gradlew clean test` 626 tests, 0 failed, 1 skipped (`PlantSweep`, off unless `PLANT_SWEEP` is set), **10 m 29 s** against 10 m 05 s at S2c: +24 s in a noisy total; the smoke run alone is about 43 s of that. CI limit is 30 min on slower Linux runners: if they are 2x slower the suite is about 21 min, margin about 9 min; not measured on CI.
