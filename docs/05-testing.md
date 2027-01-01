@@ -114,6 +114,18 @@ then a pure function of its seed, so a failure reproduces exactly.
 | `network_partition` | split brain |
 | `clock_skew` | workflow time correctness |
 
+**What the simulated `clock_skew` does not cover (S2c).** Each server's wall clock jumps by
+1 to 5 seconds, forwards or backwards, and the clocks stay within 5 seconds of each other, under
+the 10 second task timeouts. Two things follow, both deliberate, so that O1 (the exact attempt
+count) can keep holding with skew on:
+- a forward jump never times a held task out early. A jump that would pass the deadline of a task
+  the worker means to answer in time is turned into the same jump backwards, and `advance` measures
+  its room on the latest clock of any server. So "a skewed clock fires an activity timeout early
+  and costs an attempt" is **not** tested; only user timers fire early, and that is observed
+  (`timer_fired_early_by_skew`), not asserted (ADR-030).
+- a skew wider than 5 seconds, a clock that stops, and skew between the database and the servers
+  (leases and the transfer scan use database `now()`) are not injected.
+
 **On failure, print the seed.** A test that fails without a reproducible seed is a
 test that will be ignored.
 
@@ -121,7 +133,7 @@ test that will be ignored.
 FAILED seed=918273 iteration=4471
   I4 violated: workflow order-8812 has no terminal event and no pending task
   last event: ActivityTaskScheduled(e7) at sim_t=00:04:12
-  reproduce: ./gradlew :dwe-sim:run --args="--seed 918273"
+  reproduce: ./gradlew :dwe-sim:sim --args="--seed 918273 --workflows 100 --servers 2 --shards 3 --faults COMMIT_EXC"
 ```
 
 ---

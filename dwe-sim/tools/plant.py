@@ -60,6 +60,31 @@ MUTATIONS = {
 }
 
 
+DEFAULTS = {"seeds": "1-40", "workflows": "100", "servers": "2", "shards": "3", "rules": "", "stop": "true", "hashes": "false", "faults": ""}
+
+
+def parse_opts(args):
+    """One value per flag, known flags only, numbers where numbers belong. Anything else stops the run (sys.exit with the reason)."""
+    opts = dict(DEFAULTS)
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if not flag.startswith("--"):
+            prev = args[i - 2] if i >= 2 and args[i - 2].startswith("--") else None
+            sys.exit(f"flag {prev} takes exactly one value, but {flag!r} follows {args[i - 1]!r}" if prev else f"expected a flag (--name value) but found {flag!r}")
+        name = flag[2:]
+        if name not in DEFAULTS:
+            sys.exit(f"unknown flag {flag}; known: {', '.join('--' + k for k in sorted(DEFAULTS))}")
+        if i + 1 >= len(args) or args[i + 1].startswith("--"):
+            sys.exit(f"flag {flag} has no value")
+        opts[name] = args[i + 1]
+        i += 2
+    for name in ("workflows", "servers", "shards"):
+        if not opts[name].isdigit() or int(opts[name]) < 1:
+            sys.exit(f"--{name} must be a whole number of at least 1, got {opts[name]!r}")
+    return opts
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] == "--list":
@@ -67,9 +92,7 @@ def main():
             print(f"{k}: {v[3]}")
         return
     name = a[0]
-    opts = {"seeds": "1-40", "workflows": "100", "servers": "2", "shards": "3", "rules": "", "stop": "true", "hashes": "false", "faults": ""}
-    for i in range(1, len(a) - 1, 2):
-        opts[a[i].lstrip("-")] = a[i + 1]
+    opts = parse_opts(a[1:])
     path, edits, rules, _ = MUTATIONS[name]
     # Never plant into a tree that is already modified or in use: a concurrent build would compile the bug.
     if subprocess.run(["git", "diff", "--quiet", "--", path]).returncode != 0:
