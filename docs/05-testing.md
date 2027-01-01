@@ -210,3 +210,35 @@ A reviewer should be able to clone the repo and, in one command each:
 
 If any of those takes more than one command, the project reads as a prototype no
 matter how good the internals are.
+
+---
+
+## As built: simulation and chaos (moved from the README)
+
+
+Two layers, each with a job the other cannot do.
+
+**The simulation (`dwe-sim`).** One driver thread, a seeded random source and a virtual clock per server, calling the real service classes over a real PostgreSQL. Seven fault kinds: a duplicated task, a commit that succeeds and then throws, a killed worker (five crash points), a partitioned worker, a server that drops its shards between operations, a stale shard context, and clock skew between servers. After every run (and every 50 steps, for the two properties that hold only for an instant) checkers read the database: I1 exactly one terminal event, I2 an effect once per idempotency key, I3 well-formed history, I4 no lost workflow, I5 fencing soundness over the writes that committed, I6 event time never goes back, I7 one live run per workflow id, and O1 the exact outcome a seeded plan predicts. A seed reproduces a run exactly (same history fingerprint and trace hash); a failing seed prints a `reproduce:` line with every option. Each checker has a planted bug (`dwe-sim/tools/plant.py`) that turns it red.
+
+**Real processes (`ChaosUnderCheckTest`).** Server and worker processes, SIGKILL and SIGSTOP, a Postgres container. The same checkers read the container's database after it settles (I1, I3, I4, I6, I7, and I2 over the downstream's calls). I5 is not available there. The seed fixes the **script**, not the timing: a failing run is reproducible as a script, not as a run.
+
+**What a seed does not reproduce**
+
+| Not reproduced | Why | Covered instead by |
+|---|---|---|
+| Thread interleavings inside the engine (matching, the scan against pollers, shard forwarding retries) | one driver thread | targeted concurrency tests (`TransferScannerTest`, `ForwardDeadlineTest`, `DoubleFireTest`) |
+| Postgres lock waits and the exact moment a lease expires relative to an open transaction | two live connections at once cannot be serialised on one thread | `ShardFencingTest`, `RenewNotBlockedByWriteTest`, `SplitBrainTest`, `FrozenOwnerTest` |
+| HTTP, forwarding, topology, the SDK worker poll loops | the sim calls the service beans in process | `ForwardingTest`, `TopologyPollingTest`, `TwoServerTest`, `ChaosUnderCheckTest` |
+| Wall-clock durations and database-stamped times | not part of any invariant | excluded from the fingerprint |
+| Timing of a real-process run | the scheduler decides it | only the script is seeded |
+
+**What is not built or not tested**
+
+- Kafka task transfer (deferred, ADR-027): the outbox scan is the delivery path. AWS, Terraform, the load tests and their numbers.
+- A network partition between a server and the database: the fault set partitions a worker from a server, not a server from Postgres.
+- Clock skew that times out a held task early: a skew fault never moves a server past a held activity's deadline (turned backwards by the driver), so an early activity timeout costing an attempt is not tested. Only user timers fire early, and that is observed, never asserted (ADR-030).
+- Skew larger than 5 s, a stopped clock, and skew between a server and the database.
+- I5 and O1 in the real-process run.
+- The nightly workflow (`.github/workflows/chaos.yml`) has not been run on GitHub.
+
+**A bug the simulation found: the lost timer (ADR-031).** Fault `COMMIT_EXC` (a commit that succeeds and then throws) on seed 1 of 20 workflows left 12 of 20 runs stuck: a workflow-task or activity poll whose response was lost left a started task with its timeout row in `timer_tasks`, an empty timer heap and an empty outbox, so nothing would ever time it out (I1 and O1 red; I4 green because the row existed). Cause: the services push to memory (`matching.push`, `timers.schedule`) only after the store call returns normally; an outbox row has a periodic scan that finds it again, but a timer row was re-read only when a shard was adopted. Production exposure: a connection that drops after PostgreSQL applied the commit. Fix: a fenced-free periodic rescan (`TimerRescanner`) reads overdue timer rows and schedules the ones the heap does not hold; firing a timer twice is harmless for every kind (`DoubleFireTest`). No write path or fence changed.
