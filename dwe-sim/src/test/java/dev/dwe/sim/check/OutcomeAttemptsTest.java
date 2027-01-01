@@ -217,6 +217,17 @@ class OutcomeAttemptsTest {
     }
 
     @Test
+    void theFailureMustComeFromTheActivityThatActuallyFailedLastNotJustFromTheLastPlannedOne() {
+        // the loss exhausts activity 1, the last planned. History shows activity 1 ending in a timeout (as it should), but the
+        // failure the workflow then recorded follows a failure of activity 0, which the plan says is accepted.
+        var plan = completes("r0,r1", new ActivityRun(0, 1, List.of(true)), new ActivityRun(1, 1, List.of(true)));
+        var s = one(FAILED, started(1, 0), act(2, 0), act(3, 1), ran(4, 3, 1), timedOut(5, 3), ran(6, 2, 1), bad(7, 2), failed(8, 7));
+        var v = Invariants.outcomes(s, plan, LostAttempts.of(RUN, 3, 1));
+        assertThat(rules(v)).contains("O1");
+        assertThat(v.stream().map(Violation::detail).collect(java.util.stream.Collectors.joining("|"))).contains("activity 0").contains("failed");
+    }
+
+    @Test
     void aPlanThatFailsMustNotCompleteWhateverWasLost() {
         var s = one(COMPLETED, started(1, 0), act(2, 0), ran(3, 2, 3), done(4, 2, "r0"), completed(5, 4, "r0"));
         var plan = Map.of(RUN, Expected.failed(List.of(new ActivityRun(0, 3, List.of(false, false, false)))));

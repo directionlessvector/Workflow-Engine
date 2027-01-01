@@ -321,7 +321,7 @@ public final class Driver {
      * flight is lost to the worker: it ends by START_TO_CLOSE and counts, so it is recorded for O1. A held LATE attempt was
      * going to miss its deadline anyway and is not recorded. {@code polled} is the attempt being polled when the worker dies, if any.
      */
-    private void killWorker(String point, String where, TaskToken polled) {
+    private void killWorker(String point, String where, TaskToken polled, boolean inHand) {
         int lost = 0;
         for (ActHandle h : activityTasks) {
             if (h.behavior() != Plan.Behavior.LATE) {
@@ -334,11 +334,19 @@ public final class Driver {
             lost++;
         }
         String dropped = workflowTasks.size() + " workflow task(s), " + activityTasks.size() + " activity task(s), " + repeatAnswers.size() + " repeat answer(s)";
+        if (inHand && polled == null) {
+            dropped += " and the workflow task in hand";
+        }
+        boolean tookSomething = lost > 0 || !workflowTasks.isEmpty() || !activityTasks.isEmpty() || !repeatAnswers.isEmpty() || inHand;
         workflowTasks.clear();
         activityTasks.clear();
         repeatAnswers.clear();
         repeatWts.clear();
         killArmed = null;
+        if (!tookSomething) { // the worker died holding nothing: not a fault that happened
+            cluster.faults().record(Faults.NOT_APPLICABLE, Faults.WORKER_KILL + " " + point + " at " + where + ": the worker held nothing");
+            return;
+        }
         cluster.faults().record(Faults.WORKER_KILL, point + " at " + where + "; dropped " + dropped + "; attempts lost=" + lost);
     }
 
@@ -431,7 +439,7 @@ public final class Driver {
                 if (rnd.nextBoolean()) { // between two requests: the process dies now
                     int victim = rnd.nextInt(cluster.serverCount());
                     var held = cluster.drop(victim);
-                    cluster.faults().record(Faults.OWNER_DROP, "server " + victim + " died between requests; it held shards " + held);
+                    cluster.faults().record(held.isEmpty() ? Faults.NOT_APPLICABLE : Faults.OWNER_DROP, (held.isEmpty() ? Faults.OWNER_DROP + " server " + victim + " held no shards" : "server " + victim + " died between requests; it held shards " + held));
                     cluster.recover(victim, held);
                     log("TAKEOVER", "server " + victim + " restarted, shards " + held + " taken over from their rows");
                 } else { // between two operations of one request: the next committed write is the server's last
@@ -463,6 +471,10 @@ public final class Driver {
     /** Copies the fault list the engine seams recorded into the trace, in order. */
     private void flushFaults() {
         for (Faults.Fired f : cluster.faults().drain()) {
+            if (f.kind().equals(Faults.NOT_APPLICABLE)) { // a fault that took nothing away: logged, never counted as injected
+                log("FAULT_NA", f.detail());
+                continue;
+            }
             injected.merge(f.kind(), 1, Integer::sum);
             log("FAULT_" + f.kind(), f.detail());
         }
@@ -548,7 +560,7 @@ public final class Driver {
         }
         redeliverIfArmed(server, token, TransferTask.WORKFLOW);
         if ("WT_AFTER_POLL".equals(killArmed)) {
-            killWorker("WT_AFTER_POLL", describe(token), null);
+            killWorker("WT_AFTER_POLL", describe(token), null, true); // the task it just polled is in its hand
             log("POLL_WT", "-> " + describe(token) + " worker died holding it");
             return;
         }
@@ -597,7 +609,7 @@ public final class Driver {
             }
             log("ANSWER_WT", describe(h.token()) + " accepted");
             if ("WT_AFTER_ANSWER".equals(killArmed)) {
-                killWorker("WT_AFTER_ANSWER", describe(h.token()), null);
+                killWorker("WT_AFTER_ANSWER", describe(h.token()), null, false);
             }
         } catch (RuntimeException e) {
             refused("workflow-task", h.token(), e, "ANSWER_WT");
@@ -628,13 +640,13 @@ public final class Driver {
         int index = task.input().asInt();
         Plan.Behavior behavior = plan == null ? Plan.Behavior.OK : plan.behavior(index, task.attempt());
         if ("ACT_BEFORE_EFFECT".equals(killArmed)) {
-            killWorker("ACT_BEFORE_EFFECT", describe(token) + " attempt=" + task.attempt(), token);
+            killWorker("ACT_BEFORE_EFFECT", describe(token) + " attempt=" + task.attempt(), token, true);
             log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " worker died before the effect");
             return;
         }
         downstream.effect(task.idempotencyKey(), token, task.attempt()); // the worker runs the attempt, whatever it then reports
         if ("ACT_AFTER_EFFECT".equals(killArmed)) {
-            killWorker("ACT_AFTER_EFFECT", describe(token) + " attempt=" + task.attempt(), token);
+            killWorker("ACT_AFTER_EFFECT", describe(token) + " attempt=" + task.attempt(), token, true);
             log("POLL_ACT", "-> " + describe(token) + " attempt=" + task.attempt() + " worker died after the effect, before reporting");
             return;
         }
@@ -702,7 +714,7 @@ public final class Driver {
                 repeatAnswers.add(new RepeatAnswer(h.token(), h.index(), steps + 1 + rnd.nextInt(40), "ANSWER_DUP"));
             }
             if ("ACT_AFTER_REPORT".equals(killArmed)) {
-                killWorker("ACT_AFTER_REPORT", describe(h.token()), null);
+                killWorker("ACT_AFTER_REPORT", describe(h.token()), null, false);
             }
         } catch (RuntimeException e) {
             refused("activity", h.token(), e, "ANSWER_ACT");

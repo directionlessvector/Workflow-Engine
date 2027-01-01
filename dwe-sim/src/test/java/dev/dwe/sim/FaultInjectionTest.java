@@ -374,6 +374,36 @@ class FaultInjectionTest {
         assertThat(b.fingerprint()).isEqualTo(a.fingerprint());
     }
 
+    // ------------------------------------------------------------------ a fault that dropped nothing is not counted
+
+    @Test
+    void aKillOrDropThatTookNothingAwayIsReportedAsNotApplicableAndNotCounted() {
+        int noKillsCounted = 0;
+        int naKills = 0;
+        int naDrops = 0;
+        for (long seed = 1; seed <= 5; seed++) {
+            var v = run(seed, 60, 2, 3, Faults.WORKER_KILL, Faults.OWNER_DROP);
+            for (String line : v.trace()) {
+                if (line.contains("FAULT_WORKER_KILL")) {
+                    assertThat(line).as("a counted kill dropped something").doesNotContain("dropped 0 workflow task(s), 0 activity task(s), 0 repeat answer(s); attempts lost=0");
+                }
+                if (line.contains("FAULT_OWNER_DROP")) {
+                    assertThat(line).as("a counted drop took shards away").doesNotContain("held shards []");
+                }
+                naKills += line.contains("FAULT_NA") && line.contains("WORKER_KILL") && line.contains("held nothing") ? 1 : 0;
+                naDrops += line.contains("FAULT_NA") && line.contains("OWNER_DROP") && line.contains("held no shards") ? 1 : 0;
+            }
+            long kills = v.trace().stream().filter(l -> l.contains("FAULT_WORKER_KILL")).count();
+            long drops = v.trace().stream().filter(l -> l.contains("FAULT_OWNER_DROP")).count();
+            assertThat(v.injected().getOrDefault(Faults.WORKER_KILL, 0)).as("seed " + seed + ": counted kills are the traced ones").isEqualTo((int) kills);
+            assertThat(v.injected().getOrDefault(Faults.OWNER_DROP, 0)).as("seed " + seed + ": counted drops are the traced ones").isEqualTo((int) drops);
+            noKillsCounted += (int) kills;
+        }
+        assertThat(noKillsCounted).as("kills that did drop something still happen").isGreaterThan(0);
+        assertThat(naKills).as("kills that held nothing happen and are reported").isGreaterThan(0);
+        assertThat(naDrops).as("drops of a server that held no shards happen and are reported").isGreaterThan(0);
+    }
+
     // ------------------------------------------------------------------ 6. stale context after takeover
 
     @Test

@@ -507,7 +507,7 @@ public final class Invariants {
         return out;
     }
 
-    /** A workflow that fails where the undisturbed plan completes failed because an activity used up its attempts: the last planned activity ended in a failure or timeout and never completed, and the workflow's failure came after it. */
+    /** A workflow that fails where the undisturbed plan completes failed because an activity used up its attempts: the last planned activity ended in a failure or timeout and never completed, the activity that failed last before the workflow's failure is that one, and the workflow's failure came after it. */
     private static List<Violation> failureComesFromTheExhaustedActivity(String workflowId, UUID runId, List<Event> events, Expected want) {
         List<Violation> v = new ArrayList<>();
         if (want.activities().isEmpty()) {
@@ -531,6 +531,23 @@ public final class Invariants {
             } else if (sid != null && e instanceof Event.ActivityTaskCompleted c && c.scheduledEventId() == sid) {
                 completed = true;
             }
+        }
+        // the activity that actually failed last, from history: the last failure or timeout before the workflow's failure
+        Long lastFailedId = null;
+        for (Event e : events) {
+            if (e.eventId() < failedAt && e instanceof Event.ActivityTaskFailed f) {
+                lastFailedId = f.scheduledEventId();
+            } else if (e.eventId() < failedAt && e instanceof Event.ActivityTaskTimedOut t) {
+                lastFailedId = t.scheduledEventId();
+            }
+        }
+        if (sid != null && lastFailedId != null && !lastFailedId.equals(sid)) {
+            final long failedSid = lastFailedId;
+            int actual = events.stream().filter(e -> e instanceof Event.ActivityTaskScheduled a && a.eventId() == failedSid)
+                    .mapToInt(e -> ((Event.ActivityTaskScheduled) e).input() == null ? -1 : ((Event.ActivityTaskScheduled) e).input().asInt(-1)).findFirst().orElse(-1);
+            v.add(new Violation("O1", workflowId, runId, "workflow failure does not come from activity " + step
+                    + ": the activity that failed last before it was activity " + actual + " (failed, event " + lastFailedId + ")"));
+            return v;
         }
         if (sid == null || completed || !ended) {
             v.add(new Violation("O1", workflowId, runId, "workflow failure does not come from activity " + step

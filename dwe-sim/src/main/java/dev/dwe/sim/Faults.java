@@ -18,6 +18,8 @@ public final class Faults {
     public static final String OWNER_DROP = "OWNER_DROP";
     public static final String STALE_CONTEXT = "STALE_CONTEXT";
     public static final String CLOCK_SKEW = "CLOCK_SKEW";
+    /** Not a fault: an injection that took nothing away is recorded under this kind, logged, and never counted. */
+    public static final String NOT_APPLICABLE = "NA";
     public static final List<String> ALL = List.of(DUP_TASK, COMMIT_EXC, WORKER_KILL, PARTITION, OWNER_DROP, STALE_CONTEXT, CLOCK_SKEW);
 
     public record Fired(String kind, String detail) {}
@@ -115,7 +117,8 @@ public final class Faults {
             dropArmed = false;
             Set<Integer> held = dropper.apply(server);
             pendingDrops.add(new Dropped(server, held));
-            record(OWNER_DROP, "server " + server + " died after the commit of " + what + "; it held shards " + held
+            record(held.isEmpty() ? NOT_APPLICABLE : OWNER_DROP, held.isEmpty() ? OWNER_DROP + " server " + server + " held no shards (after the commit of " + what + ")"
+                    : "server " + server + " died after the commit of " + what + "; it held shards " + held
                     + (started == null ? "" : " (attempt " + started.attempt() + " of activity " + started.scheduledEventId() + " lost)"));
             if (started != null) {
                 recordLostAttempt(runId, started.scheduledEventId(), started.attempt());
