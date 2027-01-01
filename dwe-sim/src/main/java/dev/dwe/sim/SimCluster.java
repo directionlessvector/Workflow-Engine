@@ -25,27 +25,44 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class SimCluster implements AutoCloseable {
 
     /** {@code clockWrapper} (applied to each server's virtual clock) and {@code idsOverride} exist so tests can plant nondeterminism and watch the fingerprint fail. */
-    public record Options(long seed, int servers, int shards, java.util.function.UnaryOperator<Clock> clockWrapper, IdSource idsOverride) {
+    public record Options(long seed, int servers, int shards, java.util.function.UnaryOperator<Clock> clockWrapper, IdSource idsOverride,
+            BeanWrapper beanWrapper) {
 
         public static Options of(long seed) {
-            return new Options(seed, 1, 1, null, null);
+            return new Options(seed, 1, 1, null, null, null);
         }
 
         public Options withClock(java.util.function.UnaryOperator<Clock> wrapper) {
-            return new Options(seed, servers, shards, wrapper, idsOverride);
+            return new Options(seed, servers, shards, wrapper, idsOverride, beanWrapper);
         }
 
         public Options withServers(int n) {
-            return new Options(seed, n, shards, clockWrapper, idsOverride);
+            return new Options(seed, n, shards, clockWrapper, idsOverride, beanWrapper);
         }
 
         public Options withShards(int n) {
-            return new Options(seed, servers, n, clockWrapper, idsOverride);
+            return new Options(seed, servers, n, clockWrapper, idsOverride, beanWrapper);
         }
 
         public Options withIds(IdSource ids) {
-            return new Options(seed, servers, shards, clockWrapper, ids);
+            return new Options(seed, servers, shards, clockWrapper, ids, beanWrapper);
         }
+
+        /** A planted bug (S3.1): the wrapper may replace any server bean. Only tests pass one; see {@link BeanWrapper}. */
+        public Options withBeanWrapper(BeanWrapper wrapper) {
+            return new Options(seed, servers, shards, clockWrapper, idsOverride, wrapper);
+        }
+    }
+
+    /**
+     * The test-only way to plant a bug in a server without touching server code: called for every bean of every server
+     * context after the sim's own wrapping, it returns the bean or a replacement. The implementations live in
+     * {@code dwe-sim/src/test}; this interface is the only thing in {@code src/main}, it is reachable only through
+     * {@link Options}, and no server or SDK code can see it (they do not depend on dwe-sim; a test checks both).
+     */
+    @FunctionalInterface
+    public interface BeanWrapper {
+        Object wrap(Object bean, org.springframework.beans.factory.BeanFactory beans);
     }
 
     /** One server: its Spring context and the entry points the driver calls. */
@@ -116,28 +133,37 @@ public final class SimCluster implements AutoCloseable {
     private Faults faults;
 
     /** Wraps each server's DataSource (commit reporting) and replaces its HistoryStore with the recording one. */
-    private static final class Wiring implements org.springframework.beans.factory.config.BeanPostProcessor {
+    private static final class Wiring implements org.springframework.beans.factory.config.BeanPostProcessor,
+            org.springframework.beans.factory.BeanFactoryAware {
         private final WriteLog log;
         private final Faults faults;
         private final int server;
+        private final BeanWrapper planted;
+        private org.springframework.beans.factory.BeanFactory beans;
         private DataSource wrapped;
 
-        Wiring(WriteLog log, Faults faults, int server) {
+        Wiring(WriteLog log, Faults faults, int server, BeanWrapper planted) {
             this.log = log;
             this.faults = faults;
             this.server = server;
+            this.planted = planted;
+        }
+
+        @Override
+        public void setBeanFactory(org.springframework.beans.factory.BeanFactory beanFactory) {
+            this.beans = beanFactory;
         }
 
         @Override
         public Object postProcessAfterInitialization(Object bean, String name) {
+            Object result = bean;
             if (bean instanceof DataSource ds && !(bean instanceof SimDataSource)) {
                 wrapped = new SimDataSource(ds, log, faults, server);
-                return wrapped;
+                result = wrapped;
+            } else if (bean != null && bean.getClass() == dev.dwe.server.history.HistoryStore.class) {
+                result = new RecordingHistoryStore(wrapped, log);
             }
-            if (bean != null && bean.getClass() == dev.dwe.server.history.HistoryStore.class) {
-                return new RecordingHistoryStore(wrapped, log);
-            }
-            return bean;
+            return planted == null || result == null ? result : planted.wrap(result, beans);
         }
     }
 
@@ -176,7 +202,7 @@ public final class SimCluster implements AutoCloseable {
                             c.registerBean("idSource", IdSource.class, () -> ids);
                             c.registerBean("ticker", dev.dwe.server.config.Ticker.class, () -> ticker);
                             c.registerBean("simWiring", org.springframework.beans.factory.config.BeanPostProcessor.class,
-                                    () -> new Wiring(writeLog, faults, index));
+                                    () -> new Wiring(writeLog, faults, index, options.beanWrapper()));
                         })
                         .run(args(properties(pg, options, i)));
                 if (cluster == null) {
